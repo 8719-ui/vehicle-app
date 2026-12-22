@@ -44,12 +44,12 @@ button { cursor: pointer; }
   position: sticky; top: 0; z-index: 20;
   display: flex; align-items: baseline; gap: 0.8em; flex-wrap: wrap;
   background: var(--navy); color: #fff;
-  padding: 0.55em 0.9em;
+  padding: 0.42em 0.9em;
 }
 .header-title { font-weight: 700; font-size: 1.1em; }
 .header-meta { font-size: 0.9em; opacity: 0.92; }
 
-.app-main { max-width: 880px; margin: 0 auto; padding: 0.9em 0.8em 6.5em; }
+.app-main { max-width: 880px; margin: 0 auto; padding: 0.55em 0.65em 5.2em; }
 .card {
   background: var(--card); border: 1px solid var(--border); border-radius: 12px;
   padding: 1em; margin: 0 0 0.9em;
@@ -65,34 +65,38 @@ button { cursor: pointer; }
 .message.error { color: var(--danger); font-weight: 700; }
 
 /* 要約 */
-.summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.6em; margin-bottom: 0.9em; }
+.summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.45em; margin-bottom: 0.5em; }
 .summary-item {
-  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-  padding: 0.7em 0.5em; text-align: center;
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  padding: 0.32em 0.4em; text-align: center;
+  display: flex; align-items: baseline; justify-content: center; gap: 0.35em;
+  font-size: 0.92em; line-height: 1.3;
 }
-.summary-item .num { font-size: 1.7em; font-weight: 800; line-height: 1.2; }
+.summary-item .num { font-size: 1.3em; font-weight: 800; line-height: 1.15; }
+.list-heading { font-size: 1.05em; margin: 0.15em 0 0.4em; }
 .summary-item.overdue { background: var(--danger-bg); border-color: var(--danger); }
 .summary-item.soon { background: var(--warn-bg); border-color: var(--warn); }
 
 /* 一覧カード */
-.list { display: flex; flex-direction: column; gap: 0.7em; }
+.list { display: flex; flex-direction: column; gap: 0.42em; }
 .item-card {
-  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-  padding: 0.85em 1em; width: 100%; text-align: left;
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  padding: 0.48em 0.65em; width: 100%; text-align: left; line-height: 1.35;
 }
-.item-row { display: flex; justify-content: space-between; gap: 1em; align-items: flex-start; }
+.item-row { display: flex; justify-content: space-between; gap: 0.7em; align-items: center; }
 .item-main { min-width: 0; }
-.item-title { font-weight: 800; font-size: 1.08em; overflow-wrap: anywhere; }
-.item-sub { color: var(--muted); overflow-wrap: anywhere; }
-.plate-last4 { font-weight: 800; white-space: nowrap; }
+.item-title { display: block; font-weight: 800; font-size: 1em; overflow-wrap: anywhere; }
+.item-sub { display: block; color: var(--muted); font-size: 0.88em; overflow-wrap: anywhere; }
+.plate-last4 { font-weight: 700; font-size: 0.82em; color: var(--muted); white-space: nowrap; }
 .due { text-align: right; flex: 0 0 auto; }
-.due-date { font-weight: 800; font-size: 1.12em; white-space: nowrap; }
-.remaining { font-weight: 800; white-space: nowrap; }
+.due .item-sub { font-size: 0.8em; }
+.due-date { display: block; font-weight: 800; font-size: 1.08em; line-height: 1.25; white-space: nowrap; }
+.remaining { display: block; font-weight: 800; font-size: 0.95em; line-height: 1.25; white-space: nowrap; }
 .remaining.overdue { color: var(--danger); }
 .remaining.soon { color: var(--warn); }
 .badge {
   display: inline-block; border: 1px solid var(--border); border-radius: 999px;
-  padding: 0.05em 0.6em; font-size: 0.88em; font-weight: 700; margin-right: 0.35em;
+  padding: 0 0.45em; font-size: 0.82em; font-weight: 700; margin-right: 0.25em; line-height: 1.45;
   background: #eef2f7;
 }
 .badge.limited { background: #efe6fb; border-color: #7b5ea7; }
@@ -109,6 +113,29 @@ html[data-fontsize="large"] .summary-item,
 html[data-fontsize="xlarge"] .summary-item { display: flex; justify-content: space-between; align-items: center; text-align: left; padding: 0.7em 1em; }
 html[data-fontsize="large"] .filter-row,
 html[data-fontsize="xlarge"] .filter-row { flex-direction: column; }
+/* 大・特大では一覧の圧縮を戻し、可読性を優先する */
+html[data-fontsize="large"] .app-main,
+html[data-fontsize="xlarge"] .app-main { padding: 0.9em 0.8em 6.5em; }
+html[data-fontsize="large"] .summary,
+html[data-fontsize="xlarge"] .summary { gap: 0.6em; margin-bottom: 0.9em; }
+html[data-fontsize="large"] .summary-item,
+html[data-fontsize="xlarge"] .summary-item { font-size: 1em; }
+html[data-fontsize="large"] .summary-item .num,
+html[data-fontsize="xlarge"] .summary-item .num { font-size: 1.5em; }
+html[data-fontsize="large"] .list,
+html[data-fontsize="xlarge"] .list { gap: 0.7em; }
+html[data-fontsize="large"] .item-card,
+html[data-fontsize="xlarge"] .item-card { padding: 0.8em 1em; line-height: 1.5; }
+html[data-fontsize="large"] .item-title,
+html[data-fontsize="xlarge"] .item-title { font-size: 1.08em; }
+html[data-fontsize="large"] .item-sub,
+html[data-fontsize="xlarge"] .item-sub { font-size: 1em; }
+html[data-fontsize="large"] .plate-last4,
+html[data-fontsize="xlarge"] .plate-last4 { font-size: 0.95em; color: inherit; }
+html[data-fontsize="large"] .due-date,
+html[data-fontsize="xlarge"] .due-date { font-size: 1.12em; }
+html[data-fontsize="large"] .remaining,
+html[data-fontsize="xlarge"] .remaining { font-size: 1em; }
 
 /* フィルタ・フォーム */
 .filter-row { display: flex; gap: 0.6em; flex-wrap: wrap; margin-bottom: 0.9em; }

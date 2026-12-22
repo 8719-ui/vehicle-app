@@ -190,7 +190,8 @@ if (typeof document !== "undefined") {
     calYear: null,
     calMonth: null,
     selectedDate: toDateOnlyString(new Date()),
-    filters: { affiliation: "", place: "", query: "" }
+    filters: { affiliation: "", place: "", query: "" },
+    busy: false          // 保存系アクションの二重送信防止
   };
 
   const appEl = document.getElementById("app");
@@ -332,11 +333,13 @@ if (typeof document !== "undefined") {
     const limited = v && v.visibility === "limited" ? '<span class="badge limited">限定</span>' : "";
     return '<button type="button" class="item-card" data-schedule="' + escapeHtml(sc.scheduleId) + '">' +
       '<span class="item-row"><span class="item-main">' +
-      '<span class="item-title">' + escapeHtml(vehicleLabel(v)) + "　" + escapeHtml(sc.type) + "</span><br>" +
-      '<span class="item-sub">' + escapeHtml(v ? v.affiliation + "／" + v.place : "") + "</span><br>" +
-      limited + reserved +
+      '<span class="item-title">' + escapeHtml(v ? v.model : "車両") +
+      ' <span class="plate-last4">' + escapeHtml(plateLast4(v && v.plate)) + "</span>　" +
+      escapeHtml(sc.type) + "</span>" +
+      '<span class="item-sub">' + escapeHtml(v ? v.affiliation + "／" + v.place : "") +
+      (limited || reserved ? "　" + limited + reserved : "") + "</span>" +
       '</span><span class="due">' +
-      '<span class="due-date">' + escapeHtml(formatDateShort(sc.dueDate)) + "</span><br>" +
+      '<span class="due-date">' + escapeHtml(formatDateShort(sc.dueDate)) + "</span>" +
       '<span class="remaining ' + urgencyClass(sc.dueDate) + '">' + escapeHtml(remainingLabel(sc.dueDate)) + "</span>" +
       "</span></span></button>";
   }
@@ -351,7 +354,7 @@ if (typeof document !== "undefined") {
     dialogRoot.innerHTML =
       '<div class="dialog-backdrop"><div class="dialog" role="dialog" aria-modal="true">' + html + "</div></div>";
     const backdrop = dialogRoot.querySelector(".dialog-backdrop");
-    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeDialog(); });
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop && !state.busy) closeDialog(); });
     return dialogRoot.querySelector(".dialog");
   }
   function closeDialog() { dialogRoot.innerHTML = ""; }
@@ -362,15 +365,50 @@ if (typeof document !== "undefined") {
     dlg.querySelector("#noticeOk").addEventListener("click", closeDialog);
   }
 
-  async function runAction(fn) {
+  // 保存中はダイアログ内のボタンを無効化し、連打・再送で二重登録されないようにする
+  function setBusy(busy, triggerButton) {
+    state.busy = busy;
+    dialogRoot.querySelectorAll("button").forEach((b) => { b.disabled = busy; });
+    if (triggerButton) {
+      if (busy) {
+        triggerButton.dataset.originalText = triggerButton.textContent;
+        triggerButton.textContent = "処理中…";
+      } else if (triggerButton.dataset.originalText) {
+        triggerButton.textContent = triggerButton.dataset.originalText;
+        delete triggerButton.dataset.originalText;
+      }
+    }
+  }
+
+  // エラーは入力中の画面を残したまま、その画面の上部に出す
+  function showDialogError(title, body) {
+    const dlg = dialogRoot.querySelector(".dialog");
+    if (!dlg) { showNotice(title, body); return; }
+    let box = dlg.querySelector(".dialog-error");
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "notice error dialog-error";
+      box.setAttribute("role", "alert");
+      dlg.insertBefore(box, dlg.firstChild);
+    }
+    box.textContent = title + "：" + body;
+    box.scrollIntoView({ block: "nearest" });
+  }
+
+  async function runAction(fn, triggerButton) {
+    if (state.busy) return; // 処理中の再クリックは無視する
+    setBusy(true, triggerButton);
     try {
       await fn();
       await reload();
       closeDialog();
       render();
     } catch (err) {
-      if (err.code === "FORBIDDEN") showNotice("権限がありません", err.message);
-      else showNotice("エラー", err.message);
+      if (err.code === "FORBIDDEN") showDialogError("権限がありません", err.message);
+      else if (err.code === "DUPLICATE") showDialogError("重複しています", err.message);
+      else showDialogError("エラー", err.message);
+    } finally {
+      setBusy(false, triggerButton);
     }
   }
 
@@ -382,7 +420,7 @@ if (typeof document !== "undefined") {
       '<div class="summary-item overdue"><div>期限切れ</div><div class="num">' + sum.overdue + "件</div></div>" +
       '<div class="summary-item soon"><div>30日以内</div><div class="num">' + sum.within30 + "件</div></div>" +
       '<div class="summary-item"><div>90日以内</div><div class="num">' + sum.within90 + "件</div></div></div>";
-    html += "<h2>期限順一覧</h2>";
+    html += '<h2 class="list-heading">期限順一覧</h2>';
     if (!sorted.length) html += '<p class="empty">登録されている期限はありません。</p>';
     html += '<div class="list">' + sorted.map(scheduleCard).join("") + "</div>";
     appEl.innerHTML = html;
@@ -430,7 +468,8 @@ if (typeof document !== "undefined") {
       const v = vehicleById(sc.vehicleId);
       return '<button type="button" class="item-card" data-schedule="' + escapeHtml(sc.scheduleId) + '">' +
         '<span class="item-title">' + escapeHtml(sc.reservationTime || "時刻未定") + "　" +
-        escapeHtml(vehicleLabel(v)) + "　" + escapeHtml(sc.type) + "</span><br>" +
+        escapeHtml(v ? v.model : "車両") + ' <span class="plate-last4">' +
+        escapeHtml(plateLast4(v && v.plate)) + "</span>　" + escapeHtml(sc.type) + "</span>" +
         '<span class="item-sub">' + escapeHtml(sc.reservationNote || "") + "</span></button>";
     }).join("") + "</div>";
     html += "<h3>● 期限</h3>";
@@ -472,11 +511,12 @@ if (typeof document !== "undefined") {
       const next = sortSchedules(state.schedules.filter((s) => s.vehicleId === v.vehicleId))[0];
       return '<button type="button" class="item-card" data-vehicle="' + escapeHtml(v.vehicleId) + '">' +
         '<span class="item-row"><span class="item-main">' +
-        '<span class="item-title">' + escapeHtml(v.model) + ' <span class="plate-last4">' + escapeHtml(plateLast4(v.plate)) + "</span></span><br>" +
-        '<span class="item-sub">' + escapeHtml(v.plate) + "　" + escapeHtml(v.affiliation) + "／" + escapeHtml(v.place) + "</span>" +
-        (v.visibility === "limited" ? '<br><span class="badge limited">限定</span>' : "") +
+        '<span class="item-title">' + escapeHtml(v.model) + ' <span class="plate-last4">' + escapeHtml(plateLast4(v.plate)) + "</span></span>" +
+        '<span class="item-sub">' + escapeHtml(v.plate) + "　" + escapeHtml(v.affiliation) + "／" + escapeHtml(v.place) +
+        (v.visibility === "limited" ? '　<span class="badge limited">限定</span>' : "") + "</span>" +
         '</span><span class="due">' + (next
-          ? '<span class="item-sub">次の期限</span><br><span class="due-date">' + escapeHtml(formatDateShort(next.dueDate)) + "</span><br>" +
+          ? '<span class="item-sub">次の期限 ' + escapeHtml(next.type) + '</span>' +
+            '<span class="due-date">' + escapeHtml(formatDateShort(next.dueDate)) + "</span>" +
             '<span class="remaining ' + urgencyClass(next.dueDate) + '">' + escapeHtml(remainingLabel(next.dueDate)) + "</span>"
           : '<span class="item-sub">期限なし</span>') +
         "</span></span></button>";
@@ -523,7 +563,8 @@ if (typeof document !== "undefined") {
     if (isEditor()) {
       const toLimited = v.visibility !== "limited";
       html += '<div class="btn-row"><button type="button" class="btn" id="toggleVisibility">' +
-        (toLimited ? "限定車両に切り替える" : "全員表示に戻す") + "</button></div>";
+        (toLimited ? "限定車両に切り替える" : "全員表示に戻す") + "</button>" +
+        '<button type="button" class="btn danger" id="deleteVehicle">この車両を削除する</button></div>';
     }
     html += '<div class="btn-row"><button type="button" class="btn primary" id="closeDetail">閉じる</button></div>';
     const dlg = openDialog(html);
@@ -542,8 +583,21 @@ if (typeof document !== "undefined") {
           '<div class="btn-row"><button type="button" class="btn" id="cancelToggle">やめる</button>' +
           '<button type="button" class="btn primary" id="doToggle">切り替える</button></div>');
         confirmDlg.querySelector("#cancelToggle").addEventListener("click", () => openVehicleDetail(vehicleId));
-        confirmDlg.querySelector("#doToggle").addEventListener("click", () =>
-          runAction(() => api("updateVisibility", { vehicleId: vehicleId, visibility: toLimited ? "limited" : "normal" })));
+        confirmDlg.querySelector("#doToggle").addEventListener("click", (e) =>
+          runAction(() => api("updateVisibility", { vehicleId: vehicleId, visibility: toLimited ? "limited" : "normal" }), e.currentTarget));
+      });
+    }
+    const deleteBtn = dlg.querySelector("#deleteVehicle");
+    if (deleteBtn) {
+      deleteBtn.addEventListener("click", () => {
+        const confirmDlg = openDialog("<h2>車両の削除</h2><p>" +
+          escapeHtml(v.model + "　" + v.plate) + " を削除します。" +
+          "この車両の期限・対応予定（" + schedules.length + "件）と整備履歴も一緒に消え、元に戻せません。よろしいですか？</p>" +
+          '<div class="btn-row"><button type="button" class="btn" id="keepVehicle">やめる</button>' +
+          '<button type="button" class="btn danger" id="doDeleteVehicle">削除する</button></div>');
+        confirmDlg.querySelector("#keepVehicle").addEventListener("click", () => openVehicleDetail(vehicleId));
+        confirmDlg.querySelector("#doDeleteVehicle").addEventListener("click", (e) =>
+          runAction(() => api("deleteVehicle", { vehicleId: vehicleId }), e.currentTarget));
       });
     }
   }
@@ -570,7 +624,8 @@ if (typeof document !== "undefined") {
     if (isEditor()) {
       html += '<button type="button" class="btn primary block" id="completeBtn">完了登録</button>' +
         '<button type="button" class="btn block" id="reservationBtn">' +
-        (sc.reservationDate ? "予約を変更・取消する" : "予約を登録する") + "</button>";
+        (sc.reservationDate ? "予約を変更・取消する" : "予約を登録する") + "</button>" +
+        '<button type="button" class="btn danger block" id="deleteScheduleBtn">この予定（期限）を削除する</button>';
     }
     html += '<div class="btn-row"><button type="button" class="btn" id="closeSchedule">閉じる</button></div>';
     const dlg = openDialog(html);
@@ -579,6 +634,20 @@ if (typeof document !== "undefined") {
     if (completeBtn) completeBtn.addEventListener("click", () => openCompleteForm(sc));
     const reservationBtn = dlg.querySelector("#reservationBtn");
     if (reservationBtn) reservationBtn.addEventListener("click", () => openReservationForm(sc));
+    const deleteBtn = dlg.querySelector("#deleteScheduleBtn");
+    if (deleteBtn) {
+      deleteBtn.addEventListener("click", () => {
+        const confirmDlg = openDialog("<h2>予定の削除</h2><p>" +
+          escapeHtml(vehicleLabel(v) + "　" + sc.type + "（期限 " + formatDateJa(sc.dueDate) + "）") +
+          " を削除します。" + (sc.reservationDate ? "対応予定（予約）も一緒に消えます。" : "") +
+          "元に戻せません。よろしいですか？</p>" +
+          '<div class="btn-row"><button type="button" class="btn" id="keepSchedule">やめる</button>' +
+          '<button type="button" class="btn danger" id="doDeleteSchedule">削除する</button></div>');
+        confirmDlg.querySelector("#keepSchedule").addEventListener("click", () => openScheduleDetail(scheduleId));
+        confirmDlg.querySelector("#doDeleteSchedule").addEventListener("click", (e) =>
+          runAction(() => api("deleteSchedule", { scheduleId: scheduleId }), e.currentTarget));
+      });
+    }
   }
 
   function openCompleteForm(sc) {
@@ -595,14 +664,14 @@ if (typeof document !== "undefined") {
       '<div class="btn-row"><button type="button" class="btn" id="backBtn">戻る</button>' +
       '<button type="button" class="btn primary" id="saveComplete">保存する</button></div>');
     dlg.querySelector("#backBtn").addEventListener("click", () => openScheduleDetail(sc.scheduleId));
-    dlg.querySelector("#saveComplete").addEventListener("click", () => {
+    dlg.querySelector("#saveComplete").addEventListener("click", (e) => {
       const completedDate = dlg.querySelector("#completedDate").value;
       const nextDueDate = dlg.querySelector("#nextDueDate").value;
-      if (!completedDate || !nextDueDate) { showNotice("入力不足", "完了日と次回期限を入れてください。"); return; }
+      if (!completedDate || !nextDueDate) { showDialogError("入力不足", "完了日と次回期限を入れてください。"); return; }
       runAction(() => api("completeSchedule", {
         scheduleId: sc.scheduleId, completedDate: completedDate, nextDueDate: nextDueDate,
         cost: dlg.querySelector("#cost").value, vendor: dlg.querySelector("#vendor").value
-      }));
+      }), e.currentTarget);
     });
   }
 
@@ -617,14 +686,14 @@ if (typeof document !== "undefined") {
       (sc.reservationDate
         ? '<button type="button" class="btn danger block" id="cancelReservation">予約を取り消す</button>' : ""));
     dlg.querySelector("#backBtn").addEventListener("click", () => openScheduleDetail(sc.scheduleId));
-    dlg.querySelector("#saveReservation").addEventListener("click", () => {
+    dlg.querySelector("#saveReservation").addEventListener("click", (e) => {
       const date = dlg.querySelector("#reservationDate").value;
-      if (!date) { showNotice("入力不足", "対応予定日を入れてください。"); return; }
+      if (!date) { showDialogError("入力不足", "対応予定日を入れてください。"); return; }
       runAction(() => api("saveReservation", {
         scheduleId: sc.scheduleId, reservationDate: date,
         reservationTime: dlg.querySelector("#reservationTime").value,
         reservationNote: dlg.querySelector("#reservationNote").value
-      }));
+      }), e.currentTarget);
     });
     const cancelBtn = dlg.querySelector("#cancelReservation");
     if (cancelBtn) {
@@ -633,8 +702,8 @@ if (typeof document !== "undefined") {
           '<div class="btn-row"><button type="button" class="btn" id="keepBtn">やめる</button>' +
           '<button type="button" class="btn danger" id="doCancel">取り消す</button></div>');
         confirmDlg.querySelector("#keepBtn").addEventListener("click", () => openReservationForm(sc));
-        confirmDlg.querySelector("#doCancel").addEventListener("click", () =>
-          runAction(() => api("cancelReservation", { scheduleId: sc.scheduleId })));
+        confirmDlg.querySelector("#doCancel").addEventListener("click", (e) =>
+          runAction(() => api("cancelReservation", { scheduleId: sc.scheduleId }), e.currentTarget));
       });
     }
   }
@@ -663,7 +732,7 @@ if (typeof document !== "undefined") {
       '<div class="btn-row"><button type="button" class="btn" id="cancelVehicle">やめる</button>' +
       '<button type="button" class="btn primary" id="saveVehicle">登録する</button></div>');
     dlg.querySelector("#cancelVehicle").addEventListener("click", closeDialog);
-    dlg.querySelector("#saveVehicle").addEventListener("click", () => {
+    dlg.querySelector("#saveVehicle").addEventListener("click", (e) => {
       const vehicle = {
         affiliation: dlg.querySelector("#vAffiliation").value.trim(),
         place: dlg.querySelector("#vPlace").value.trim(),
@@ -673,7 +742,7 @@ if (typeof document !== "undefined") {
         visibility: dlg.querySelector('input[name="vVisibility"]:checked').value
       };
       if (!vehicle.affiliation || !vehicle.place || !vehicle.model || !vehicle.plate) {
-        showNotice("入力不足", "所属先・置場・車種・ナンバープレートを入れてください。");
+        showDialogError("入力不足", "所属先・置場・車種・ナンバープレートを入れてください。");
         return;
       }
       const dueDate = dlg.querySelector("#sDueDate").value;
@@ -681,7 +750,7 @@ if (typeof document !== "undefined") {
         type: dlg.querySelector("#sType").value, dueDate: dueDate,
         intervalMonths: dlg.querySelector("#sInterval").value
       }] : [];
-      runAction(() => api("createVehicle", { vehicle: vehicle, schedules: schedules }));
+      runAction(() => api("createVehicle", { vehicle: vehicle, schedules: schedules }), e.currentTarget);
     });
   }
 
@@ -721,12 +790,18 @@ if (typeof document !== "undefined") {
     });
     document.getElementById("notificationToggle").addEventListener("change", async (e) => {
       const enabled = e.target.checked;
+      if (state.busy) { e.target.checked = !enabled; return; }
+      state.busy = true;
+      e.target.disabled = true;
       try {
         await api("setNotification", { enabled: enabled });
         state.user.notification = enabled;
       } catch (err) {
         e.target.checked = !enabled;
         showNotice("エラー", err.message);
+      } finally {
+        state.busy = false;
+        e.target.disabled = false;
       }
     });
     if (isEditor()) {
@@ -745,6 +820,8 @@ if (typeof document !== "undefined") {
 
   // 編集用リンクはサーバーが権限を確認してから返す（URLをフロントに書かない）
   async function openEditLink(target) {
+    if (state.busy) return;
+    state.busy = true;
     const win = window.open("", "_blank");
     try {
       const data = await api("getEditLink", { target: target });
@@ -754,6 +831,8 @@ if (typeof document !== "undefined") {
       if (win) win.close();
       if (err.code === "FORBIDDEN") showNotice("権限がありません", err.message);
       else showNotice("エラー", err.message);
+    } finally {
+      state.busy = false;
     }
   }
 
