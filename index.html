@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="ja" data-fontsize="standard">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>車両管理</title>
+<meta name="theme-color" content="#14406b">
+<link rel="manifest" href="./manifest.webmanifest">
+<!-- アイコンは制作後にここへ追加します（README参照）。勝手に作らない方針のため未設定です。
+<link rel="icon" href="./icon-192.png">
+<link rel="apple-touch-icon" href="./icon-192.png">
+-->
+<link rel="stylesheet" href="./styles.css">
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="./config.js"></script>
+</head>
+<body>
+<header id="appHeader" class="app-header" hidden>
+  <div class="header-title" id="headerTitle">車両管理</div>
+  <div class="header-meta" id="headerMeta"></div>
+</header>
+
+<main id="app" class="app-main" aria-live="polite">
+  <section class="card login-card">
+    <h1>車両管理</h1>
+    <p class="step"><span class="step-num">1</span>管理者にGmailアドレスを申請してください</p>
+    <p class="step"><span class="step-num">2</span>利用OKの通知を受けたら、以下からGoogleアカウントでログインします</p>
+    <div id="googleButton" class="google-button"></div>
+    <p id="loginMessage" class="message" role="status"></p>
+  </section>
+</main>
+
+<nav id="tabBar" class="tab-bar" hidden aria-label="画面切り替え">
+  <button type="button" data-view="deadlines">期限</button>
+  <button type="button" data-view="calendar">カレンダー</button>
+  <button type="button" data-view="vehicles">車両</button>
+  <button type="button" data-view="settings">設定</button>
+</nav>
+
+<div id="dialogRoot"></div>
+<script src="./app.js"></script>
+</body>
+</html>
