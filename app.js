@@ -1,6 +1,12 @@
 // 車両管理アプリ PWA 本体
 // - Google Identity Services でログインし、IDトークンを Apps Script Webアプリへ送る
-// - 車両データは端末に保存しない（localStorage は文字サイズ設定のみ）
+// - ログイン成功時にサーバーが端末セッション（14日間有効）を発行するので、
+//   次回からはログイン画面なしで入れる。IDトークン自体は約1時間で切れるが、
+//   セッションが切れた後は One Tap（auto_select）で再ログインを速くする。
+// - 車両データは端末に保存しない。localStorage に置くのは文字サイズ設定と、
+//   セッショントークン・有効期限内のIDトークン・ログイン用メールアドレスの
+//   ヒントだけ。端末を他人と共用する場合は、設定からログアウトすること
+//   （サーバー側セッションも無効化され、端末の保存も消える）
 // - 権限判定・限定車両の出し分け・編集用リンクの発行はすべてサーバー側で行う
 "use strict";
 
@@ -161,6 +167,95 @@ function addMonths(dateStr, months) {
   return toDateOnlyString(result);
 }
 
+// 通知タイミングの選択肢（サーバー側 NOTIFY_BUCKETS と同じ並び）
+const NOTIFY_TIMINGS = [
+  { value: "30", label: "30日前" },
+  { value: "14", label: "14日前" },
+  { value: "7", label: "7日前" },
+  { value: "1", label: "前日" },
+  { value: "overdue", label: "期限切れ" }
+];
+
+// 通知タイミング配列を正規化する（未設定は全部ON、未知の値は落とす）
+function normalizeNotificationTimings(timings) {
+  if (!Array.isArray(timings)) return NOTIFY_TIMINGS.map((t) => t.value);
+  return NOTIFY_TIMINGS.map((t) => t.value).filter((v) => timings.indexOf(v) !== -1);
+}
+
+// IDトークン（JWT）の有効期限をミリ秒で返す。読めなければ null
+function idTokenExpiryMs(token) {
+  try {
+    const part = String(token || "").split(".")[1];
+    if (!part) return null;
+    const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const payload = JSON.parse(decodeURIComponent(escape(atob(padded))));
+    return payload.exp ? Number(payload.exp) * 1000 : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// 保存したIDトークンがまだ使えるか（期限の60秒前からは使わない）
+function isIdTokenUsable(token, nowMs) {
+  const exp = idTokenExpiryMs(token);
+  if (!exp) return false;
+  return exp > (nowMs || Date.now()) + 60000;
+}
+
+// 保存した端末セッションが使えそうか（形式が正しく、期限が未来）。
+// 期限が分からない場合はサーバーに判定させるため、形式だけで通す。
+// 最終判定はサーバー側（無効化・期限切れは AUTH で返る）。
+function isSessionTokenUsable(token, expiresAtIso, nowMs) {
+  if (!/^[0-9a-f]{64}$/.test(String(token || ""))) return false;
+  if (!expiresAtIso) return true;
+  const exp = Date.parse(expiresAtIso);
+  if (isNaN(exp)) return true;
+  return exp > (nowMs || Date.now());
+}
+
+
+// 種類ごとの色と小さなアイコン。行の高さを増やさないよう、本文と同程度以下の
+// インラインSVGで表示し、色だけに頼らず種類名の文字も必ず併記する。
+const TYPE_VISUALS = {
+  "車検": { key: "inspection", color: "#2456a6", bg: "#e7eefb",
+    paths: '<rect x="6" y="3" width="12" height="18" rx="2"/><path d="m9 14 2 2 4-4"/>' },
+  "自賠責": { key: "compulsory", color: "#0f766e", bg: "#e2f2ef",
+    paths: '<path d="M12 3 5 5v6c0 4.6 3 8.1 7 10 4-1.9 7-5.4 7-10V5Z"/><path d="m9 12 2 2 4-4"/>' },
+  "任意保険": { key: "insurance", color: "#6d4fa1", bg: "#efe9f8",
+    paths: '<path d="M12 3a8 8 0 0 1 8 8H4a8 8 0 0 1 8-8Z"/><path d="M12 11v6a3 3 0 0 0 6 0"/>' },
+  "法定点検": { key: "check", color: "#9a5b13", bg: "#fbf0dd",
+    paths: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.2 2.2M16.2 16.2l2.2 2.2M18.4 5.6l-2.2 2.2M7.8 16.2l-2.2 2.2"/>' },
+  "オイル交換": { key: "oil", color: "#8a5a00", bg: "#fff1cf",
+    paths: '<path d="M12 3c3.2 4 6 7.2 6 10.2A6 6 0 0 1 6 13.2C6 10.2 8.8 7 12 3Z"/>' },
+  "タイヤ交換": { key: "tire", color: "#374151", bg: "#e8ebef",
+    paths: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/><path d="M12 3.5V9M12 15v5.5M3.5 12H9M15 12h5.5"/>' },
+  "バッテリー交換": { key: "battery", color: "#177245", bg: "#e4f3e9",
+    paths: '<rect x="3" y="8" width="16" height="9" rx="2"/><path d="M21 11v3M11 9.5 8.8 13h2.4L9.5 16.5"/>' },
+  "その他": { key: "other", color: "#5b6b7c", bg: "#edf1f5",
+    paths: '<path d="M4 4h7l9 9-7 7-9-9Z"/><circle cx="8" cy="8" r="1.4"/>' }
+};
+
+function typeVisual(type) {
+  return TYPE_VISUALS[String(type || "").trim()] || TYPE_VISUALS["その他"];
+}
+
+function typeIconSvg(type, extraClass) {
+  const visual = typeVisual(type);
+  return '<svg class="type-icon' + (extraClass ? " " + extraClass : "") +
+    '" viewBox="0 0 24 24" aria-hidden="true" focusable="false" ' +
+    'fill="none" stroke="' + visual.color + '" stroke-width="1.9" ' +
+    'stroke-linecap="round" stroke-linejoin="round">' + visual.paths + "</svg>";
+}
+
+// アイコン＋種類名。背景色は淡く、文字色は通常の本文色のままにする。
+function typeLabelHtml(type) {
+  const visual = typeVisual(type);
+  return '<span class="type-label" style="--type-color:' + visual.color +
+    ';--type-bg:' + visual.bg + '">' + typeIconSvg(type) +
+    '<span>' + escapeHtml(type || "その他") + "</span></span>";
+}
+
 function escapeHtml(s) {
   return String(s === null || s === undefined ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -172,7 +267,9 @@ if (typeof module !== "undefined" && module.exports) {
     parseDateOnly, toDateOnlyString, daysUntil, remainingLabel, urgencyClass,
     formatDateJa, formatDateShort, plateLast4, vehicleLabel, filterVehicles,
     uniqueValues, sortSchedules, summarize, calendarDayItems, calendarCells,
-    addMonths, escapeHtml
+    addMonths, escapeHtml, TYPE_VISUALS, typeVisual, typeIconSvg, typeLabelHtml,
+    NOTIFY_TIMINGS, normalizeNotificationTimings,
+    idTokenExpiryMs, isIdTokenUsable, isSessionTokenUsable
   };
 }
 
@@ -180,7 +277,9 @@ if (typeof module !== "undefined" && module.exports) {
 if (typeof document !== "undefined") {
   const CONFIG = window.VEHICLE_APP_CONFIG || {};
   const state = {
-    idToken: null,       // メモリ内のみ。保存しない
+    idToken: null,       // 有効期限（約1時間）内だけ端末にも保存する
+    sessionToken: null,  // サーバー発行の端末セッション（14日間ログイン保持）
+    sessionExpiresAt: "", // セッションの有効期限（ISO文字列、設定画面の表示用）
     user: null,
     vehicles: [],
     schedules: [],
@@ -212,25 +311,95 @@ if (typeof document !== "undefined") {
   }
   applyFontSize(currentFontSize());
 
+  /* ログイン状態の保存（車両データは保存しない） */
+  const TOKEN_KEY = "vehicleAppIdToken";
+  const SESSION_KEY = "vehicleAppSessionToken";
+  const SESSION_EXP_KEY = "vehicleAppSessionExpiresAt";
+  const HINT_KEY = "vehicleAppLoginHint";
+  function saveIdToken(token) {
+    try { localStorage.setItem(TOKEN_KEY, token); } catch (e) { /* 保存できなくても動かす */ }
+  }
+  function loadIdToken() {
+    try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; }
+  }
+  function saveSession(token, expiresAt) {
+    state.sessionToken = token;
+    if (expiresAt) state.sessionExpiresAt = expiresAt;
+    try {
+      localStorage.setItem(SESSION_KEY, token);
+      if (expiresAt) localStorage.setItem(SESSION_EXP_KEY, expiresAt);
+    } catch (e) { /* 保存できなくても動かす */ }
+  }
+  function loadSession() {
+    try {
+      return {
+        token: localStorage.getItem(SESSION_KEY) || "",
+        expiresAt: localStorage.getItem(SESSION_EXP_KEY) || ""
+      };
+    } catch (e) { return { token: "", expiresAt: "" }; }
+  }
+  // セッションだけ消す（メールアドレスのヒントは One Tap 用に残す）
+  function clearSavedSession() {
+    state.sessionToken = null;
+    state.sessionExpiresAt = "";
+    try {
+      localStorage.removeItem(SESSION_KEY);
+      localStorage.removeItem(SESSION_EXP_KEY);
+    } catch (e) { /* noop */ }
+  }
+  function clearSavedLogin() {
+    clearSavedSession();
+    try {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(HINT_KEY);
+    } catch (e) { /* noop */ }
+  }
+  function saveLoginHint(email) {
+    try { if (email) localStorage.setItem(HINT_KEY, email); } catch (e) { /* noop */ }
+  }
+  function loadLoginHint() {
+    try { return localStorage.getItem(HINT_KEY) || ""; } catch (e) { return ""; }
+  }
+
   function isEditor() { return state.user && state.user.role === "editor"; }
   function vehicleById(id) { return state.vehicles.find((v) => v.vehicleId === id) || null; }
   function scheduleById(id) { return state.schedules.find((s) => s.scheduleId === id) || null; }
 
-  /* API通信: text/plain でPOSTし、プリフライトを避ける */
+  /* API通信: text/plain でPOSTし、プリフライトを避ける。
+     認証は端末セッション（14日）を優先し、無ければIDトークン（約1時間）を使う。 */
   async function api(action, payload) {
-    if (!state.idToken) throw new Error("ログインが必要です");
+    if (!state.sessionToken && !state.idToken) throw new Error("ログインが必要です");
+    const usedSession = !!state.sessionToken;
     const res = await fetch(CONFIG.API_URL, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: action, idToken: state.idToken, payload: payload || {} })
+      body: JSON.stringify({
+        action: action,
+        sessionToken: state.sessionToken || undefined,
+        idToken: state.idToken || undefined,
+        payload: payload || {}
+      })
     });
     if (!res.ok) throw new Error("通信に失敗しました（" + res.status + "）");
     const json = await res.json();
     if (!json.ok) {
+      if (json.code === "AUTH") {
+        // 期限切れ・無効化された保存は残さない（ヒントは One Tap 用に残す）
+        if (usedSession) clearSavedSession();
+        else { try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* noop */ } }
+      }
+      if (json.code === "UNREGISTERED") clearSavedLogin();
       const err = new Error(json.error || "処理に失敗しました");
       err.code = json.code || "";
       err.email = json.email || "";
       throw err;
+    }
+    // bootstrap で新しいセッションが発行されたら保存する（次回からログイン不要）
+    if (json.data && json.data.sessionToken) {
+      saveSession(json.data.sessionToken, json.data.sessionExpiresAt || "");
+    } else if (json.data && json.data.sessionExpiresAt) {
+      state.sessionExpiresAt = json.data.sessionExpiresAt;
+      try { localStorage.setItem(SESSION_EXP_KEY, json.data.sessionExpiresAt); } catch (e) { /* noop */ }
     }
     return json.data;
   }
@@ -269,6 +438,17 @@ if (typeof document !== "undefined") {
     initGoogleButton();
   }
 
+  // ログイン確認中の表示（ボタンは出さず、待ち状態だと分かるようにする）
+  function renderChecking(message) {
+    headerEl.hidden = true;
+    tabBarEl.hidden = true;
+    appEl.innerHTML =
+      '<section class="card login-card"><h1>車両管理</h1>' +
+      '<p class="checking"><span class="spinner" aria-hidden="true"></span>' +
+      escapeHtml(message || "ログイン確認中です…お待ちください") + "</p></section>";
+  }
+
+  let gisInitialized = false;
   function initGoogleButton() {
     const el = document.getElementById("googleButton");
     if (!el) return;
@@ -278,27 +458,103 @@ if (typeof document !== "undefined") {
     }
     const tryInit = () => {
       if (!window.google || !google.accounts || !google.accounts.id) { setTimeout(tryInit, 300); return; }
-      google.accounts.id.initialize({
-        client_id: CONFIG.GOOGLE_CLIENT_ID,
-        callback: onCredential,
-        auto_select: false
-      });
+      if (!gisInitialized) {
+        const hint = loadLoginHint();
+        google.accounts.id.initialize({
+          client_id: CONFIG.GOOGLE_CLIENT_ID,
+          callback: onCredential,
+          // 前回ログインした端末では、One Tapで自動選択して再ログインを速くする
+          auto_select: !!hint,
+          login_hint: hint || undefined,
+          cancel_on_tap_outside: false
+        });
+        gisInitialized = true;
+      }
       google.accounts.id.renderButton(el, { theme: "outline", size: "large", text: "signin_with", locale: "ja", width: 320 });
+      // 前回ログイン済みの端末では One Tap も出して、押す手間を減らす
+      if (loadLoginHint()) {
+        try { google.accounts.id.prompt(); } catch (e) { /* 出なくてもボタンで入れる */ }
+      }
     };
     tryInit();
   }
 
   async function onCredential(response) {
+    // 別アカウントで入り直す場合に備え、古いセッションは捨ててIDトークンで認証する
+    // （成功すれば bootstrap で新しいセッションが発行される）
+    clearSavedSession();
     state.idToken = response.credential;
-    renderLogin("ログイン確認中です…");
+    saveIdToken(state.idToken);
+    renderChecking("ログイン確認中です…お待ちください");
     try {
       await reload();
+      saveLoginHint(state.user && state.user.email);
       showApp();
     } catch (err) {
+      state.idToken = null;
       if (err.code === "UNREGISTERED") {
+        clearSavedLogin();
         renderUnregistered(err.email || "");
       } else {
-        state.idToken = null;
+        renderLogin(err.message, true);
+      }
+    }
+  }
+
+  // 起動時: まず端末セッション（14日）で入り、無ければ保存したIDトークン
+  // （約1時間）を試す。どちらも使えなければ通常のログイン画面を出す。
+  async function restoreSession() {
+    const session = loadSession();
+    if (isSessionTokenUsable(session.token, session.expiresAt)) {
+      state.sessionToken = session.token;
+      state.sessionExpiresAt = session.expiresAt || "";
+      renderChecking("ログイン確認中です…お待ちください");
+      try {
+        await reload();
+        saveLoginHint(state.user && state.user.email);
+        showApp();
+        return;
+      } catch (err) {
+        if (err.code === "UNREGISTERED") {
+          clearSavedLogin();
+          renderUnregistered(err.email || "");
+          return;
+        }
+        if (err.code === "AUTH") {
+          // 期限切れ・無効化されたセッションは消して、通常ログインへ戻す
+          // （api 側でも消しているが、念のためここでも確実に消す）
+          clearSavedSession();
+          renderLogin("ログイン保持の期限が切れました。もう一度ログインしてください。");
+          return;
+        }
+        // 通信エラー等ではセッションを消さず、次回開いたときに再試行できるようにする
+        state.sessionToken = null;
+        renderLogin(err.message, true);
+        return;
+      }
+    }
+    if (session.token) clearSavedSession(); // 期限切れ・形式違いの保存は残さない
+    const saved = loadIdToken();
+    if (!saved || !isIdTokenUsable(saved)) {
+      if (saved) { try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* noop */ } }
+      renderLogin("");
+      return;
+    }
+    state.idToken = saved;
+    renderChecking("ログイン確認中です…お待ちください");
+    try {
+      await reload();
+      saveLoginHint(state.user && state.user.email);
+      showApp();
+    } catch (err) {
+      state.idToken = null;
+      if (err.code === "UNREGISTERED") {
+        clearSavedLogin();
+        renderUnregistered(err.email || "");
+      } else if (err.code === "AUTH") {
+        renderLogin("ログインの有効期限が切れました。もう一度ログインしてください。");
+      } else {
+        // 通信エラー等ではトークンを消さず、再試行できるようにする
         renderLogin(err.message, true);
       }
     }
@@ -331,11 +587,13 @@ if (typeof document !== "undefined") {
         (sc.reservationTime ? " " + escapeHtml(sc.reservationTime) : "") + "</span>"
       : "";
     const limited = v && v.visibility === "limited" ? '<span class="badge limited">限定</span>' : "";
-    return '<button type="button" class="item-card" data-schedule="' + escapeHtml(sc.scheduleId) + '">' +
+    const visual = typeVisual(sc.type);
+    return '<button type="button" class="item-card schedule-card" style="--type-color:' + visual.color +
+      '" data-schedule="' + escapeHtml(sc.scheduleId) + '">' +
       '<span class="item-row"><span class="item-main">' +
       '<span class="item-title">' + escapeHtml(v ? v.model : "車両") +
       ' <span class="plate-last4">' + escapeHtml(plateLast4(v && v.plate)) + "</span>　" +
-      escapeHtml(sc.type) + "</span>" +
+      typeLabelHtml(sc.type) + "</span>" +
       '<span class="item-sub">' + escapeHtml(v ? v.affiliation + "／" + v.place : "") +
       (limited || reserved ? "　" + limited + reserved : "") + "</span>" +
       '</span><span class="due">' +
@@ -436,29 +694,35 @@ if (typeof document !== "undefined") {
       '<div class="cal-title">' + state.calYear + "年" + state.calMonth + "月</div>" +
       '<button type="button" class="btn" id="calNext">次月 ›</button></div>';
     html += '<div class="cal-grid">' + ["日", "月", "火", "水", "木", "金", "土"]
-      .map((d) => '<div class="cal-dow">' + d + "</div>").join("");
+      .map((d, i) => '<div class="cal-dow' + (i === 0 ? " sun" : i === 6 ? " sat" : "") + '">' + d + "</div>").join("");
     cells.forEach((cell) => {
       const items = calendarDayItems(state.schedules, cell.date);
       let marks = "";
-      items.deadlines.slice(0, 2).forEach((sc) => {
+      items.deadlines.slice(0, 1).forEach((sc) => {
         const v = vehicleById(sc.vehicleId);
-        marks += '<span class="cal-mark deadline">●' + escapeHtml(plateLast4(v && v.plate)) + " " + escapeHtml(sc.type) + "</span>";
+        const visual = typeVisual(sc.type);
+        marks += '<span class="cal-mark deadline" style="--type-color:' + visual.color + '">' +
+          typeIconSvg(sc.type, "cal-type-icon") + escapeHtml(plateLast4(v && v.plate)) + " " + escapeHtml(sc.type) + "</span>";
       });
-      if (items.deadlines.length > 2) {
-        marks += '<span class="cal-mark deadline">●他' + (items.deadlines.length - 2) + "件</span>";
+      if (items.deadlines.length > 1) {
+        marks += '<span class="cal-mark deadline">●他' + (items.deadlines.length - 1) + "件</span>";
       }
-      items.reservations.slice(0, 2).forEach((sc) => {
+      items.reservations.slice(0, 1).forEach((sc) => {
         marks += '<span class="cal-mark reservation">◆' + escapeHtml(sc.reservationTime || "") + "</span>";
       });
-      if (items.reservations.length > 2) {
-        marks += '<span class="cal-mark reservation">◆他' + (items.reservations.length - 2) + "件</span>";
+      if (items.reservations.length > 1) {
+        marks += '<span class="cal-mark reservation">◆他' + (items.reservations.length - 1) + "件</span>";
       }
+      const dow = parseDateOnly(cell.date).getDay();
       html += '<button type="button" class="cal-cell' + (cell.inMonth ? "" : " outside") +
+        (dow === 0 ? " sun" : dow === 6 ? " sat" : "") +
+        (items.deadlines.length ? " has-deadline" : "") +
+        (items.reservations.length ? " has-reservation" : "") +
         (cell.date === todayStr ? " today" : "") + (cell.date === state.selectedDate ? " selected" : "") +
         '" data-date="' + cell.date + '"><span class="cal-day">' + cell.day + "</span>" + marks + "</button>";
     });
     html += "</div>";
-    html += '<p class="cal-legend"><span class="deadline">●</span> 期限　<span class="reservation">◆</span> 対応予定（予約・時刻付き）</p></section>';
+    html += '<p class="cal-legend"><span class="deadline">●</span> 期限（アイコンと色は種類）　<span class="reservation">◆</span> 対応予定（予約・時刻付き）</p></section>';
 
     const day = calendarDayItems(state.schedules, state.selectedDate);
     html += "<h2>" + escapeHtml(formatDateJa(state.selectedDate)) + "</h2>";
@@ -466,10 +730,12 @@ if (typeof document !== "undefined") {
     if (!day.reservations.length) html += '<p class="empty">この日の対応予定はありません。</p>';
     html += '<div class="list">' + day.reservations.map((sc) => {
       const v = vehicleById(sc.vehicleId);
-      return '<button type="button" class="item-card" data-schedule="' + escapeHtml(sc.scheduleId) + '">' +
+      const visual = typeVisual(sc.type);
+    return '<button type="button" class="item-card schedule-card" style="--type-color:' + visual.color +
+      '" data-schedule="' + escapeHtml(sc.scheduleId) + '">' +
         '<span class="item-title">' + escapeHtml(sc.reservationTime || "時刻未定") + "　" +
         escapeHtml(v ? v.model : "車両") + ' <span class="plate-last4">' +
-        escapeHtml(plateLast4(v && v.plate)) + "</span>　" + escapeHtml(sc.type) + "</span>" +
+        escapeHtml(plateLast4(v && v.plate)) + "</span>　" + typeLabelHtml(sc.type) + "</span>" +
         '<span class="item-sub">' + escapeHtml(sc.reservationNote || "") + "</span></button>";
     }).join("") + "</div>";
     html += "<h3>● 期限</h3>";
@@ -515,7 +781,7 @@ if (typeof document !== "undefined") {
         '<span class="item-sub">' + escapeHtml(v.plate) + "　" + escapeHtml(v.affiliation) + "／" + escapeHtml(v.place) +
         (v.visibility === "limited" ? '　<span class="badge limited">限定</span>' : "") + "</span>" +
         '</span><span class="due">' + (next
-          ? '<span class="item-sub">次の期限 ' + escapeHtml(next.type) + '</span>' +
+          ? '<span class="item-sub">次の期限 ' + typeLabelHtml(next.type) + '</span>' +
             '<span class="due-date">' + escapeHtml(formatDateShort(next.dueDate)) + "</span>" +
             '<span class="remaining ' + urgencyClass(next.dueDate) + '">' + escapeHtml(remainingLabel(next.dueDate)) + "</span>"
           : '<span class="item-sub">期限なし</span>') +
@@ -557,14 +823,18 @@ if (typeof document !== "undefined") {
       : '<p class="empty">登録されている期限はありません。</p>';
     if (history.length) {
       html += "<h3>最近の整備履歴</h3>" + history.map((h) =>
-        "<p>" + escapeHtml(formatDateShort(h.completedDate)) + "　" + escapeHtml(h.type) +
+        "<p>" + escapeHtml(formatDateShort(h.completedDate)) + "　" + typeLabelHtml(h.type) +
         (h.vendor ? "　" + escapeHtml(h.vendor) : "") + "</p>").join("");
     }
     if (isEditor()) {
       const toLimited = v.visibility !== "limited";
-      html += '<div class="btn-row"><button type="button" class="btn" id="toggleVisibility">' +
+      // ほとんど押さない・誤押しが危ない操作は、折りたたみ内に小さく収める
+      html += '<details class="more-actions"><summary>その他の操作</summary>' +
+        '<div class="more-actions-body">' +
+        '<button type="button" class="btn small" id="toggleVisibility">' +
         (toLimited ? "限定車両に切り替える" : "全員表示に戻す") + "</button>" +
-        '<button type="button" class="btn danger" id="deleteVehicle">この車両を削除する</button></div>';
+        '<button type="button" class="btn small danger" id="deleteVehicle">この車両を削除する</button>' +
+        "</div></details>";
     }
     html += '<div class="btn-row"><button type="button" class="btn primary" id="closeDetail">閉じる</button></div>';
     const dlg = openDialog(html);
@@ -610,10 +880,11 @@ if (typeof document !== "undefined") {
     const sc = scheduleById(scheduleId);
     if (!sc) return;
     const v = vehicleById(sc.vehicleId);
-    let html = "<h2>" + escapeHtml(vehicleLabel(v)) + "　" + escapeHtml(sc.type) + "</h2>";
+    let html = "<h2>" + escapeHtml(vehicleLabel(v)) + "　" + typeLabelHtml(sc.type) + "</h2>";
     html += '<table class="detail-table">' +
       row("車両", (v ? v.model + "　" + v.plate : "")) +
       row("所属先／置場", v ? v.affiliation + "／" + v.place : "") +
+      "<tr><th>種類</th><td>" + typeLabelHtml(sc.type) + "</td></tr>" +
       row("期限", formatDateJa(sc.dueDate) + "（" + remainingLabel(sc.dueDate) + "）") +
       row("前回実施日", sc.lastDoneDate ? formatDateJa(sc.lastDoneDate) : "—") +
       row("対応予定（予約）", sc.reservationDate
@@ -764,11 +1035,19 @@ if (typeof document !== "undefined") {
     html += '<section class="card settings-section"><h3>文字サイズ</h3>' +
       '<div class="radio-row">' + sizeRadio("standard", "標準") + sizeRadio("large", "大") + sizeRadio("xlarge", "特大") + "</div>" +
       "<p>期限はこの大きさで表示されます。あと30日（例）</p></section>";
+    const timings = normalizeNotificationTimings(state.user.notificationTimings);
     html += '<section class="card settings-section"><h3>期限の通知</h3>' +
       '<div class="toggle-row"><span>メール通知を受け取る</span>' +
       '<span class="switch"><input type="checkbox" id="notificationToggle"' +
       (state.user.notification ? " checked" : "") + '><span class="track"></span></span></div>' +
-      "<p>期限の30日前・14日前・7日前・前日と、期限切れのときにGmailへ送ります。</p></section>";
+      '<p class="message">受け取るタイミングを選べます（期限切れは、過ぎている間は毎朝送ります）。</p>' +
+      '<div class="timing-list">' +
+      NOTIFY_TIMINGS.map((t) =>
+        '<label class="timing-item"><input type="checkbox" class="notificationTiming" value="' + t.value + '"' +
+        (timings.indexOf(t.value) !== -1 ? " checked" : "") +
+        (state.user.notification ? "" : " disabled") + "><span>" + t.label + "</span></label>"
+      ).join("") +
+      "</div></section>";
     if (isEditor()) {
       html += '<section class="card settings-section"><h3>編集用入口</h3>' +
         "<p>スプレッドシートを直接開く入口です。</p>" +
@@ -782,33 +1061,63 @@ if (typeof document !== "undefined") {
       "iPhoneは共有メニューから「ホーム画面に追加」を選ぶと、アイコンから開けるようになります。</p></section>";
     html += '<section class="card settings-section"><h3>ログイン中</h3>' +
       "<p>" + escapeHtml(state.user.name || "") + "（" + escapeHtml(state.user.email) + "）</p>" +
+      '<p class="message">この端末では14日間ログインが保持されます' +
+      (state.sessionExpiresAt
+        ? "（" + escapeHtml(formatDateShort(toDateOnlyString(new Date(state.sessionExpiresAt)))) + "まで）"
+        : "") +
+      "。共用端末では、使い終わったらログアウトしてください。</p>" +
       '<button type="button" class="btn block" id="logoutBtn">ログアウト</button></section>';
     appEl.innerHTML = html;
 
     appEl.querySelectorAll('input[name="fontSize"]').forEach((el) => {
       el.addEventListener("change", () => { applyFontSize(el.value); renderSettings(); updateHeader(); });
     });
-    document.getElementById("notificationToggle").addEventListener("change", async (e) => {
-      const enabled = e.target.checked;
-      if (state.busy) { e.target.checked = !enabled; return; }
+    const saveNotificationSettings = async (revert) => {
+      if (state.busy) { revert(); return; }
+      const enabled = document.getElementById("notificationToggle").checked;
+      const selected = Array.prototype.map.call(
+        appEl.querySelectorAll(".notificationTiming:checked"), (el) => el.value);
       state.busy = true;
-      e.target.disabled = true;
+      const controls = appEl.querySelectorAll("#notificationToggle, .notificationTiming");
+      controls.forEach((el) => { el.disabled = true; });
       try {
-        await api("setNotification", { enabled: enabled });
+        await api("setNotification", { enabled: enabled, timings: selected });
         state.user.notification = enabled;
+        state.user.notificationTimings = normalizeNotificationTimings(selected);
       } catch (err) {
-        e.target.checked = !enabled;
+        revert();
         showNotice("エラー", err.message);
       } finally {
         state.busy = false;
-        e.target.disabled = false;
+        renderSettings();
+        updateHeader();
       }
+    };
+    document.getElementById("notificationToggle").addEventListener("change", (e) => {
+      const enabled = e.target.checked;
+      saveNotificationSettings(() => { e.target.checked = !enabled; });
+    });
+    appEl.querySelectorAll(".notificationTiming").forEach((el) => {
+      el.addEventListener("change", () => {
+        const checked = el.checked;
+        saveNotificationSettings(() => { el.checked = !checked; });
+      });
     });
     if (isEditor()) {
       document.getElementById("editNormal").addEventListener("click", () => openEditLink("normal"));
       document.getElementById("editLimited").addEventListener("click", () => openEditLink("limited"));
     }
-    document.getElementById("logoutBtn").addEventListener("click", () => {
+    document.getElementById("logoutBtn").addEventListener("click", async (e) => {
+      if (state.busy) return;
+      state.busy = true;
+      e.currentTarget.disabled = true;
+      e.currentTarget.textContent = "ログアウト中…";
+      try {
+        // サーバー側セッションも無効化する。失敗しても端末側の保存は必ず消す
+        if (state.sessionToken) await api("logout");
+      } catch (err) { /* 通信失敗でもログアウト自体は進める */ }
+      state.busy = false;
+      clearSavedLogin();
       state.idToken = null;
       state.user = null;
       state.vehicles = [];
@@ -854,5 +1163,5 @@ if (typeof document !== "undefined") {
     });
   }
 
-  renderLogin("");
+  restoreSession();
 }
