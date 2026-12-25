@@ -1,14 +1,19 @@
 // Service Worker: アプリ本体（画面のプログラム）だけをキャッシュします。
 // 車両データは端末に保存しません。APIへのPOSTはキャッシュしません。
-// アイコン（icon-192.png / icon-512.png）は後で追加し、下の ASSETS にも足してください。
-const CACHE_NAME = "vehicle-app-shell-v9";
+// ホーム画面用アイコンもキャッシュ対象に含めます。
+const CACHE_NAME = "vehicle-app-shell-v11";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
   "./config.js",
-  "./manifest.webmanifest"
+  "./manifest.webmanifest",
+  "./icon-192.png",
+  "./icon-512.png",
+  "./icon-maskable-512.png",
+  "./apple-touch-icon.png",
+  "./favicon-32.png"
 ];
 
 self.addEventListener("install", (event) => {

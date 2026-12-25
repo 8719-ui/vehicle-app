@@ -4,22 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>車両管理</title>
-<meta name="theme-color" content="#14406b">
+<meta name="theme-color" content="#0a6fc0">
 <link rel="manifest" href="./manifest.webmanifest">
-<!-- アイコンは制作後にここへ追加します（README参照）。勝手に作らない方針のため未設定です。
-<link rel="icon" href="./icon-192.png">
-<link rel="apple-touch-icon" href="./icon-192.png">
--->
+<link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
 <link rel="stylesheet" href="./styles.css">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="./config.js"></script>
 </head>
 <body>
-<header id="appHeader" class="app-header" hidden>
-  <div class="header-title" id="headerTitle">車両管理</div>
-  <div class="header-meta" id="headerMeta"></div>
-</header>
-
+<!-- 上部ヘッダーは表示領域を広くするため廃止。役割・表示台数は設定画面に出します。 -->
 <main id="app" class="app-main" aria-live="polite">
   <section class="card login-card">
     <h1>車両管理</h1>

@@ -156,6 +156,55 @@ function calendarCells(year, month) {
   return cells;
 }
 
+// カレンダーのチップに出す短い種類名（スマホの枠幅で4文字程度読める長さ）。
+// 未知の種類は先頭4文字まで。全文はチップの title と下の一覧で確認できる。
+const CALENDAR_CHIP_LABELS = {
+  "車検": "車検",
+  "自賠責": "自賠責",
+  "任意保険": "保険",
+  "法定点検": "点検",
+  "オイル交換": "オイル",
+  "タイヤ交換": "タイヤ",
+  "タイヤ空気圧点検": "空気圧",
+  "ワイパー取替": "ワイパー",
+  "バッテリー交換": "バッテリ",
+  "その他": "その他"
+};
+function calendarChipLabel(type) {
+  const t = String(type || "").trim();
+  if (CALENDAR_CHIP_LABELS[t]) return CALENDAR_CHIP_LABELS[t];
+  return t ? t.slice(0, 4) : "その他";
+}
+
+// カレンダー1マス分のチップ一覧。予約（時刻付き）を先に、期限を後に並べ、
+// 最大 maxRows 段に収める。あふれる場合は最後の段を「他○件」にする。
+function calendarChips(items, maxRows) {
+  const rows = maxRows || 3;
+  const all = [];
+  ((items && items.reservations) || []).forEach((sc) => {
+    all.push({
+      kind: "reservation", type: sc.type, scheduleId: sc.scheduleId, vehicleId: sc.vehicleId,
+      label: "◆" + (sc.reservationTime || calendarChipLabel(sc.type))
+    });
+  });
+  ((items && items.deadlines) || []).forEach((sc) => {
+    all.push({
+      kind: "deadline", type: sc.type, scheduleId: sc.scheduleId, vehicleId: sc.vehicleId,
+      label: calendarChipLabel(sc.type)
+    });
+  });
+  if (all.length <= rows) return { chips: all, overflow: 0 };
+  const shown = all.slice(0, Math.max(rows - 1, 0));
+  return { chips: shown, overflow: all.length - shown.length };
+}
+
+// 役割の表示名（ヘッダーを廃止したため設定画面で表示する）
+function roleLabel(user) {
+  if (!user) return "";
+  if (user.role === "editor") return user.limited ? "編集者（限定含む）" : "編集者";
+  return "閲覧者";
+}
+
 // 完了日から標準間隔（月）で次回期限の候補を出す
 function addMonths(dateStr, months) {
   const d = parseDateOnly(dateStr);
@@ -480,6 +529,7 @@ if (typeof module !== "undefined" && module.exports) {
     parseDateOnly, toDateOnlyString, daysUntil, remainingLabel, urgencyClass,
     formatDateJa, formatDateShort, plateLast4, vehicleLabel, filterVehicles,
     uniqueValues, sortSchedules, summarize, calendarDayItems, calendarCells,
+    calendarChipLabel, calendarChips, roleLabel,
     addMonths, escapeHtml, scheduleVehicleOptions, validateScheduleDraft,
     findDuplicateScheduleDraft, TYPE_VISUALS, typeVisual, typeIconSvg, typeLabelHtml,
     normalizePlate, validateVehicleDraft, findDuplicateVehicleDraft,
@@ -512,8 +562,6 @@ if (typeof document !== "undefined") {
   };
 
   const appEl = document.getElementById("app");
-  const headerEl = document.getElementById("appHeader");
-  const headerMetaEl = document.getElementById("headerMeta");
   const tabBarEl = document.getElementById("tabBar");
   const dialogRoot = document.getElementById("dialogRoot");
 
@@ -633,7 +681,6 @@ if (typeof document !== "undefined") {
 
   /* ---------- ログイン画面 ---------- */
   function renderLogin(message, isError) {
-    headerEl.hidden = true;
     tabBarEl.hidden = true;
     appEl.innerHTML =
       '<section class="card login-card"><h1>車両管理</h1>' +
@@ -645,7 +692,6 @@ if (typeof document !== "undefined") {
   }
 
   function renderUnregistered(email) {
-    headerEl.hidden = true;
     tabBarEl.hidden = true;
     appEl.innerHTML =
       '<section class="card login-card"><h1>車両管理</h1>' +
@@ -658,7 +704,6 @@ if (typeof document !== "undefined") {
 
   // ログイン確認中の表示（ボタンは出さず、待ち状態だと分かるようにする）
   function renderChecking(message) {
-    headerEl.hidden = true;
     tabBarEl.hidden = true;
     appEl.innerHTML =
       '<section class="card login-card"><h1>車両管理</h1>' +
@@ -779,19 +824,14 @@ if (typeof document !== "undefined") {
   }
 
   function showApp() {
-    headerEl.hidden = false;
     tabBarEl.hidden = false;
     const now = new Date();
     if (!state.calYear) { state.calYear = now.getFullYear(); state.calMonth = now.getMonth() + 1; }
     render();
   }
 
-  function updateHeader() {
-    const roleLabel = isEditor()
-      ? (state.user.limited ? "編集者（限定含む）" : "編集者")
-      : "閲覧者";
-    headerMetaEl.textContent =
-      formatDateJa(toDateOnlyString(new Date())) + "　表示中 " + state.vehicles.length + "台　" + roleLabel;
+  // 上部ヘッダーは廃止し、表示領域を広くした。役割・表示台数は設定画面に出す。
+  function updateTabBar() {
     tabBarEl.querySelectorAll("button").forEach((b) => {
       b.classList.toggle("active", b.getAttribute("data-view") === state.view);
     });
@@ -909,43 +949,48 @@ if (typeof document !== "undefined") {
   }
 
   /* ---------- カレンダー ---------- */
+  // 枠線をほぼ無くし、日付は左上に小さく、予定は種類色の淡い背景チップで
+  // 4文字程度読める形にする。選択日は黒背景。チップは最大3段＋「他○件」。
   function renderCalendar() {
     const cells = calendarCells(state.calYear, state.calMonth);
     const todayStr = toDateOnlyString(new Date());
-    let html = '<section class="card"><div class="cal-head">' +
-      '<button type="button" class="btn" id="calPrev">‹ 前月</button>' +
-      '<div class="cal-title">' + state.calYear + "年" + state.calMonth + "月</div>" +
-      '<button type="button" class="btn" id="calNext">次月 ›</button></div>';
+    let html = '<section class="cal-card"><div class="cal-head">' +
+      '<div class="cal-title"><span class="cal-month">' + state.calMonth + '月</span>' +
+      '<span class="cal-year">' + state.calYear + "年</span></div>" +
+      '<div class="cal-nav">' +
+      '<button type="button" class="btn cal-nav-btn" id="calPrev" aria-label="前月">‹</button>' +
+      '<button type="button" class="btn cal-nav-btn" id="calNext" aria-label="次月">›</button></div></div>';
     html += '<div class="cal-grid">' + ["日", "月", "火", "水", "木", "金", "土"]
       .map((d, i) => '<div class="cal-dow' + (i === 0 ? " sun" : i === 6 ? " sat" : "") + '">' + d + "</div>").join("");
     cells.forEach((cell) => {
       const items = calendarDayItems(state.schedules, cell.date);
-      let marks = "";
-      items.deadlines.slice(0, 1).forEach((sc) => {
-        const v = vehicleById(sc.vehicleId);
-        const visual = typeVisual(sc.type);
-        marks += '<span class="cal-mark deadline" style="--type-color:' + visual.color + '">' +
-          typeIconSvg(sc.type, "cal-type-icon") + escapeHtml(plateLast4(v && v.plate)) + " " + escapeHtml(sc.type) + "</span>";
-      });
-      if (items.deadlines.length > 1) {
-        marks += '<span class="cal-mark deadline">●他' + (items.deadlines.length - 1) + "件</span>";
-      }
-      items.reservations.slice(0, 1).forEach((sc) => {
-        marks += '<span class="cal-mark reservation">◆' + escapeHtml(sc.reservationTime || "") + "</span>";
-      });
-      if (items.reservations.length > 1) {
-        marks += '<span class="cal-mark reservation">◆他' + (items.reservations.length - 1) + "件</span>";
+      const result = calendarChips(items, 3);
+      let marks = result.chips.map((chip) => {
+        const v = vehicleById(chip.vehicleId);
+        const visual = typeVisual(chip.type);
+        const full = (v ? v.model + " " + plateLast4(v.plate) + " " : "") + chip.type +
+          (chip.kind === "reservation" ? "（対応予定）" : "（期限）");
+        return '<span class="cal-chip ' + chip.kind + '" title="' + escapeHtml(full) +
+          '" style="--type-color:' + visual.color + ';--type-bg:' + visual.bg + '">' +
+          escapeHtml(chip.label) + "</span>";
+      }).join("");
+      if (result.overflow) {
+        marks += '<span class="cal-chip overflow">他' + result.overflow + "件</span>";
       }
       const dow = parseDateOnly(cell.date).getDay();
+      const aria = formatDateJa(cell.date) +
+        (items.deadlines.length ? "、期限" + items.deadlines.length + "件" : "") +
+        (items.reservations.length ? "、対応予定" + items.reservations.length + "件" : "");
       html += '<button type="button" class="cal-cell' + (cell.inMonth ? "" : " outside") +
         (dow === 0 ? " sun" : dow === 6 ? " sat" : "") +
-        (items.deadlines.length ? " has-deadline" : "") +
-        (items.reservations.length ? " has-reservation" : "") +
         (cell.date === todayStr ? " today" : "") + (cell.date === state.selectedDate ? " selected" : "") +
-        '" data-date="' + cell.date + '"><span class="cal-day">' + cell.day + "</span>" + marks + "</button>";
+        '" data-date="' + cell.date + '" aria-label="' + escapeHtml(aria) +
+        '" aria-pressed="' + (cell.date === state.selectedDate ? "true" : "false") +
+        '"><span class="cal-day">' + cell.day + "</span>" + marks + "</button>";
     });
     html += "</div>";
-    html += '<p class="cal-legend"><span class="deadline">●</span> 期限（アイコンと色は種類）　<span class="reservation">◆</span> 対応予定（予約・時刻付き）</p></section>';
+    html += '<p class="cal-legend"><span class="cal-chip deadline legend-chip">車検</span> 期限（色は種類）　' +
+      '<span class="cal-chip reservation legend-chip">◆10:00</span> 対応予定（予約）</p></section>';
 
     const day = calendarDayItems(state.schedules, state.selectedDate);
     html += '<div class="day-heading"><h2>' + escapeHtml(formatDateJa(state.selectedDate)) + "</h2>" +
@@ -972,7 +1017,7 @@ if (typeof document !== "undefined") {
     document.getElementById("calPrev").addEventListener("click", () => moveMonth(-1));
     document.getElementById("calNext").addEventListener("click", () => moveMonth(1));
     appEl.querySelectorAll("[data-date]").forEach((el) => {
-      el.addEventListener("click", () => { state.selectedDate = el.getAttribute("data-date"); renderCalendar(); updateHeader(); });
+      el.addEventListener("click", () => { state.selectedDate = el.getAttribute("data-date"); renderCalendar(); updateTabBar(); });
     });
     bindScheduleCards(appEl);
     const addDayBtn = document.getElementById("addScheduleDayBtn");
@@ -985,7 +1030,7 @@ if (typeof document !== "undefined") {
     state.calYear = d.getFullYear();
     state.calMonth = d.getMonth() + 1;
     renderCalendar();
-    updateHeader();
+    updateTabBar();
   }
 
   /* ---------- 車両一覧・詳細 ---------- */
@@ -1018,7 +1063,7 @@ if (typeof document !== "undefined") {
         "</span></span></button>";
     }).join("") + "</div>";
     appEl.innerHTML = html;
-    const rerender = () => { renderVehicles(); updateHeader(); };
+    const rerender = () => { renderVehicles(); updateTabBar(); };
     document.getElementById("filterQuery").addEventListener("input", (e) => { state.filters.query = e.target.value; rerenderKeepFocus(); });
     document.getElementById("filterAffiliation").addEventListener("change", (e) => { state.filters.affiliation = e.target.value; rerender(); });
     document.getElementById("filterPlace").addEventListener("change", (e) => { state.filters.place = e.target.value; rerender(); });
@@ -1031,7 +1076,7 @@ if (typeof document !== "undefined") {
   function rerenderKeepFocus() {
     const pos = document.getElementById("filterQuery").selectionStart;
     renderVehicles();
-    updateHeader();
+    updateTabBar();
     const el = document.getElementById("filterQuery");
     el.focus();
     try { el.setSelectionRange(pos, pos); } catch (e) { /* noop */ }
@@ -1497,6 +1542,7 @@ if (typeof document !== "undefined") {
       "iPhoneは共有メニューから「ホーム画面に追加」を選ぶと、アイコンから開けるようになります。</p></section>";
     html += '<section class="card settings-section"><h3>ログイン中</h3>' +
       "<p>" + escapeHtml(state.user.name || "") + "（" + escapeHtml(state.user.email) + "）</p>" +
+      "<p>役割: " + escapeHtml(roleLabel(state.user)) + "　表示中の車両: " + state.vehicles.length + "台</p>" +
       '<p class="message">この端末では30日間（約1ヶ月）ログインが保持されます' +
       (state.sessionExpiresAt
         ? "（" + escapeHtml(formatDateShort(toDateOnlyString(new Date(state.sessionExpiresAt)))) + "まで）"
@@ -1506,7 +1552,7 @@ if (typeof document !== "undefined") {
     appEl.innerHTML = html;
 
     appEl.querySelectorAll('input[name="fontSize"]').forEach((el) => {
-      el.addEventListener("change", () => { applyFontSize(el.value); renderSettings(); updateHeader(); });
+      el.addEventListener("change", () => { applyFontSize(el.value); renderSettings(); updateTabBar(); });
     });
     const saveNotificationSettings = async (revert) => {
       if (state.busy) { revert(); return; }
@@ -1526,7 +1572,7 @@ if (typeof document !== "undefined") {
       } finally {
         state.busy = false;
         renderSettings();
-        updateHeader();
+        updateTabBar();
       }
     };
     document.getElementById("notificationToggle").addEventListener("change", (e) => {
@@ -1583,7 +1629,7 @@ if (typeof document !== "undefined") {
 
   /* ---------- 画面切替 ---------- */
   function render() {
-    updateHeader();
+    updateTabBar();
     if (state.view === "calendar") renderCalendar();
     else if (state.view === "vehicles") renderVehicles();
     else if (state.view === "settings") renderSettings();

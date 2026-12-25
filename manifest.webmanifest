@@ -1,1 +1,31 @@
-{"background_color":"#f4f6f8","description":"車両ごとの期限・対応予定を確認するアプリ","display":"standalone","icons":[],"lang":"ja","name":"車両管理","scope":"./","short_name":"車両管理","start_url":"./index.html","theme_color":"#14406b"}
+{
+  "background_color": "#0a6fc0",
+  "description": "車両ごとの期限・対応予定を確認するアプリ",
+  "display": "standalone",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "lang": "ja",
+  "name": "車両管理",
+  "scope": "./",
+  "short_name": "車両管理",
+  "start_url": "./index.html",
+  "theme_color": "#0a6fc0"
+}
