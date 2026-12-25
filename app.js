@@ -1,6 +1,6 @@
 // 車両管理アプリ PWA 本体
 // - Google Identity Services でログインし、IDトークンを Apps Script Webアプリへ送る
-// - ログイン成功時にサーバーが端末セッション（14日間有効）を発行するので、
+// - ログイン成功時にサーバーが端末セッション（30日間有効）を発行するので、
 //   次回からはログイン画面なしで入れる。IDトークン自体は約1時間で切れるが、
 //   セッションが切れた後は One Tap（auto_select）で再ログインを速くする。
 // - 車両データは端末に保存しない。localStorage に置くのは文字サイズ設定と、
@@ -230,6 +230,10 @@ const TYPE_VISUALS = {
     paths: '<path d="M12 3c3.2 4 6 7.2 6 10.2A6 6 0 0 1 6 13.2C6 10.2 8.8 7 12 3Z"/>' },
   "タイヤ交換": { key: "tire", color: "#374151", bg: "#e8ebef",
     paths: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/><path d="M12 3.5V9M12 15v5.5M3.5 12H9M15 12h5.5"/>' },
+  "タイヤ空気圧点検": { key: "pressure", color: "#0e7490", bg: "#e0f2f7",
+    paths: '<circle cx="12" cy="13" r="8"/><path d="M12 13l3.5-3.5"/><path d="M12 5V3M5.5 8 4 6.5M18.5 8 20 6.5"/>' },
+  "ワイパー取替": { key: "wiper", color: "#7c3aed", bg: "#f0eafd",
+    paths: '<path d="M4 20a16 16 0 0 1 16-16"/><path d="M12 20 17 8"/><circle cx="12" cy="20" r="1.6"/>' },
   "バッテリー交換": { key: "battery", color: "#177245", bg: "#e4f3e9",
     paths: '<rect x="3" y="8" width="16" height="9" rx="2"/><path d="M21 11v3M11 9.5 8.8 13h2.4L9.5 16.5"/>' },
   "その他": { key: "other", color: "#5b6b7c", bg: "#edf1f5",
@@ -320,6 +324,151 @@ function findDuplicateScheduleDraft(schedules, draft) {
     String(sc.dueDate || "") === String(draft.dueDate || "")) || null;
 }
 
+// ナンバープレートの表記ゆれをそろえる（サーバー側 normalizePlate と同じ規則）
+function normalizePlate(plate) {
+  return String(plate === null || plate === undefined ? "" : plate)
+    .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .toUpperCase()
+    .replace(/[\s　\-‐‑‒–—―・.]/g, "");
+}
+
+// 車両編集の入力を検証し、送信用に整える
+function validateVehicleDraft(draft) {
+  const d = draft || {};
+  const value = {
+    affiliation: String(d.affiliation || "").trim(),
+    place: String(d.place || "").trim(),
+    model: String(d.model || "").trim(),
+    plate: String(d.plate || "").trim(),
+    assignee: String(d.assignee || "").trim(),
+    status: String(d.status || "").trim() || "使用中",
+    visibility: d.visibility === "limited" ? "limited" : "normal"
+  };
+  if (!value.affiliation) return { error: "所属先を入れてください。" };
+  if (!value.place) return { error: "置場を入れてください。" };
+  if (!value.model) return { error: "車種・車両名を入れてください。" };
+  if (!value.plate) return { error: "ナンバープレートを入れてください。" };
+  return { value: value };
+}
+
+// 同じナンバーの別車両を探す（編集時の重複チェック用。最終判定はサーバー側）
+function findDuplicateVehicleDraft(vehicles, plate, excludeVehicleId) {
+  const target = normalizePlate(plate);
+  if (!target) return null;
+  return (vehicles || []).find((v) =>
+    v.vehicleId !== excludeVehicleId && normalizePlate(v.plate) === target) || null;
+}
+
+// 標準の種類。自賠責は車検のときに一緒に更新され、法定点検は車検を受けていれば
+// 罰則がないため、どちらも個別管理の対象から外した（既存データは表示を残す）。
+const DEFAULT_TYPES = ["車検", "任意保険", "オイル交換", "タイヤ交換", "タイヤ空気圧点検", "ワイパー取替", "バッテリー交換", "その他"];
+const RETIRED_TYPES = ["自賠責", "法定点検"];
+// 期限管理ではなく実施日の記録だけの種類（カレンダー・期限一覧・通知に出さない）
+const RECORD_ONLY_TYPES = ["タイヤ交換"];
+// 標準間隔（月）の初期値候補。予定追加・車両登録で初期表示し、変更できる
+const DEFAULT_INTERVAL_MONTHS = { "タイヤ空気圧点検": 1, "ワイパー取替": 6 };
+
+function isRetiredType(type) {
+  return RETIRED_TYPES.indexOf(String(type || "").trim()) !== -1;
+}
+
+function isRecordOnlyType(type) {
+  return RECORD_ONLY_TYPES.indexOf(String(type || "").trim()) !== -1;
+}
+
+function defaultIntervalMonths(type) {
+  const months = DEFAULT_INTERVAL_MONTHS[String(type || "").trim()];
+  return months ? months : "";
+}
+
+// 予定（期限）として新規登録できる種類。記録のみのタイヤ交換と、
+// 標準から外した自賠責・法定点検は除く。設定で増やした種類は尊重する。
+function scheduleTypesFor(types) {
+  const list = (types && types.length ? types : DEFAULT_TYPES)
+    .map((t) => String(t || "").trim())
+    .filter((t) => t && !isRetiredType(t) && !isRecordOnlyType(t));
+  return list.length ? list : DEFAULT_TYPES.filter((t) => !isRecordOnlyType(t));
+}
+
+// 基本情報として持つ種類（サーバー側 BASIC_TYPES と同じ並び＋設定の追加分。
+// 「その他」と自賠責・法定点検は除く）
+const BASIC_TYPES = ["車検", "任意保険", "オイル交換", "タイヤ交換", "タイヤ空気圧点検", "ワイパー取替", "バッテリー交換"];
+function basicTypesFor(types) {
+  const out = BASIC_TYPES.slice();
+  (types || []).forEach((t) => {
+    const type = String(t || "").trim();
+    if (type && type !== "その他" && !isRetiredType(type) && out.indexOf(type) === -1) out.push(type);
+  });
+  return out;
+}
+
+// 基本情報フォームに出す種類。標準の種類に加え、既存データにある
+// 自賠責・法定点検（基本情報に入っている、または連携予定がある分）は
+// 消えたり保存できなくなったりしないよう、フォームにも残す。
+function basicFormTypes(vehicle, schedules, types) {
+  const out = basicTypesFor(types);
+  const info = (vehicle && vehicle.basicInfo) || {};
+  Object.keys(info).forEach((t) => {
+    const type = String(t || "").trim();
+    if (type && out.indexOf(type) === -1) out.push(type);
+  });
+  if (vehicle) {
+    (schedules || []).forEach((sc) => {
+      const type = String(sc.type || "").trim();
+      if (sc.vehicleId === vehicle.vehicleId && sc.source === "基本情報" &&
+          type && out.indexOf(type) === -1) out.push(type);
+    });
+  }
+  return out;
+}
+
+// 基本情報フォームの初期値。基本情報が未入力の種類は、既存予定のうち
+// 最も早い期限を表示して取り込めるようにする（保存時に連携される）。
+// タイヤ交換は交換日の記録のみなので、既存の期限予定からは取り込まない。
+function basicInfoDraft(vehicle, schedules, types) {
+  const info = (vehicle && vehicle.basicInfo) || {};
+  const draft = {};
+  basicFormTypes(vehicle, schedules, types).forEach((type) => {
+    const entry = info[type] || {};
+    let dueDate = entry.dueDate || "";
+    if (!dueDate && vehicle && !isRecordOnlyType(type)) {
+      const existing = sortSchedules((schedules || []).filter((sc) =>
+        sc.vehicleId === vehicle.vehicleId && String(sc.type || "").trim() === type));
+      if (existing.length) dueDate = existing[0].dueDate || "";
+    }
+    draft[type] = { dueDate: dueDate, note: entry.note || "", refNo: entry.refNo || "" };
+  });
+  return draft;
+}
+
+// 基本情報の入力を検証し、送信用に整える（全項目が空の種類は送らない。
+// ただし自賠責・法定点検・タイヤ交換は、空にして消す意図がサーバーへ
+// 伝わるよう、空のまま送る）
+function validateBasicInfoDraft(draft, types) {
+  const allowed = basicTypesFor(types);
+  const value = {};
+  const keys = Object.keys(draft || {});
+  for (let i = 0; i < keys.length; i += 1) {
+    const type = String(keys[i]).trim();
+    // フォームに出ている既存分の自賠責・法定点検はそのまま受け付ける
+    if (allowed.indexOf(type) === -1 && !isRetiredType(type)) {
+      return { error: "基本情報にできない種類です: " + type };
+    }
+    const entry = draft[keys[i]] || {};
+    const dueDate = String(entry.dueDate || "").trim();
+    const note = String(entry.note || "").trim();
+    const refNo = String(entry.refNo || "").trim();
+    if (dueDate && (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) ||
+        toDateOnlyString(parseDateOnly(dueDate)) !== dueDate)) {
+      return { error: type + (isRecordOnlyType(type) ? "の交換日が正しくありません。" : "の期限日が正しくありません。") };
+    }
+    if (dueDate || note || refNo || isRetiredType(type) || isRecordOnlyType(type)) {
+      value[type] = { dueDate: dueDate, note: note, refNo: refNo };
+    }
+  }
+  return { value: value };
+}
+
 function escapeHtml(s) {
   return String(s === null || s === undefined ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -333,6 +482,10 @@ if (typeof module !== "undefined" && module.exports) {
     uniqueValues, sortSchedules, summarize, calendarDayItems, calendarCells,
     addMonths, escapeHtml, scheduleVehicleOptions, validateScheduleDraft,
     findDuplicateScheduleDraft, TYPE_VISUALS, typeVisual, typeIconSvg, typeLabelHtml,
+    normalizePlate, validateVehicleDraft, findDuplicateVehicleDraft,
+    DEFAULT_TYPES, RETIRED_TYPES, RECORD_ONLY_TYPES, DEFAULT_INTERVAL_MONTHS,
+    isRetiredType, isRecordOnlyType, defaultIntervalMonths, scheduleTypesFor,
+    BASIC_TYPES, basicTypesFor, basicFormTypes, basicInfoDraft, validateBasicInfoDraft,
     NOTIFY_TIMINGS, normalizeNotificationTimings,
     idTokenExpiryMs, isIdTokenUsable, isSessionTokenUsable
   };
@@ -343,7 +496,7 @@ if (typeof document !== "undefined") {
   const CONFIG = window.VEHICLE_APP_CONFIG || {};
   const state = {
     idToken: null,       // 有効期限（約1時間）内だけ端末にも保存する
-    sessionToken: null,  // サーバー発行の端末セッション（14日間ログイン保持）
+    sessionToken: null,  // サーバー発行の端末セッション（30日間ログイン保持）
     sessionExpiresAt: "", // セッションの有効期限（ISO文字列、設定画面の表示用）
     user: null,
     vehicles: [],
@@ -431,7 +584,7 @@ if (typeof document !== "undefined") {
   function scheduleById(id) { return state.schedules.find((s) => s.scheduleId === id) || null; }
 
   /* API通信: text/plain でPOSTし、プリフライトを避ける。
-     認証は端末セッション（14日）を優先し、無ければIDトークン（約1時間）を使う。 */
+     認証は端末セッション（30日）を優先し、無ければIDトークン（約1時間）を使う。 */
   async function api(action, payload) {
     if (!state.sessionToken && !state.idToken) throw new Error("ログインが必要です");
     const usedSession = !!state.sessionToken;
@@ -566,7 +719,7 @@ if (typeof document !== "undefined") {
     }
   }
 
-  // 起動時: まず端末セッション（14日）で入り、無ければ保存したIDトークン
+  // 起動時: まず端末セッション（30日）で入り、無ければ保存したIDトークン
   // （約1時間）を試す。どちらも使えなければ通常のログイン画面を出す。
   async function restoreSession() {
     const session = loadSession();
@@ -894,6 +1047,10 @@ if (typeof document !== "undefined") {
       row("ナンバープレート", v.plate) + row("所属先", v.affiliation) + row("置場", v.place) +
       row("担当者", v.assignee || "—") + row("使用状況", v.status || "—") +
       row("公開範囲", v.visibility === "limited" ? "限定（許可された人のみ）" : "全員") + "</table>";
+    html += "<h3>基本情報（期限・保険など）</h3>" + basicInfoHtml(v);
+    if (isEditor()) {
+      html += '<button type="button" class="btn block" id="editBasicInfo">基本情報を編集する</button>';
+    }
     html += "<h3>期限・対応予定</h3>";
     html += schedules.length
       ? '<div class="list">' + schedules.map(scheduleCard).join("") + "</div>"
@@ -911,6 +1068,7 @@ if (typeof document !== "undefined") {
       // ほとんど押さない・誤押しが危ない操作は、折りたたみ内に小さく収める
       html += '<details class="more-actions"><summary>その他の操作</summary>' +
         '<div class="more-actions-body">' +
+        '<button type="button" class="btn small" id="editVehicle">車両情報を編集する</button>' +
         '<button type="button" class="btn small" id="toggleVisibility">' +
         (toLimited ? "限定車両に切り替える" : "全員表示に戻す") + "</button>" +
         '<button type="button" class="btn small danger" id="deleteVehicle">この車両を削除する</button>' +
@@ -920,6 +1078,10 @@ if (typeof document !== "undefined") {
     const dlg = openDialog(html);
     bindScheduleCards(dlg);
     dlg.querySelector("#closeDetail").addEventListener("click", closeDialog);
+    const editBasicBtn = dlg.querySelector("#editBasicInfo");
+    if (editBasicBtn) editBasicBtn.addEventListener("click", () => openBasicInfoForm(v));
+    const editVehicleBtn = dlg.querySelector("#editVehicle");
+    if (editVehicleBtn) editVehicleBtn.addEventListener("click", () => openVehicleEditForm(v));
     const addScheduleBtn = dlg.querySelector("#addScheduleForVehicle");
     if (addScheduleBtn) {
       addScheduleBtn.addEventListener("click", () =>
@@ -960,6 +1122,124 @@ if (typeof document !== "undefined") {
     return "<tr><th>" + escapeHtml(label) + "</th><td>" + escapeHtml(value || "") + "</td></tr>";
   }
 
+  // 基本情報の表示（入力がある種類だけ。期限はカレンダー・一覧・通知にも自動反映される）
+  function basicInfoHtml(v) {
+    const info = v.basicInfo || {};
+    const types = basicTypesFor(state.types).filter((t) => info[t]);
+    Object.keys(info).forEach((t) => { if (types.indexOf(t) === -1) types.push(t); });
+    if (!types.length) {
+      return '<p class="empty">基本情報はまだ入っていません。車検・保険などの期限日を入れると、' +
+        "カレンダーと期限一覧に自動で出て、通知も届きます。</p>";
+    }
+    return '<table class="detail-table">' + types.map((type) => {
+      const entry = info[type] || {};
+      // タイヤ交換は交換日の記録のみ。期限切れ表示にはしない
+      const due = isRecordOnlyType(type)
+        ? (entry.dueDate ? "交換日 " + escapeHtml(formatDateJa(entry.dueDate)) : "交換日未入力")
+        : entry.dueDate
+          ? escapeHtml(formatDateJa(entry.dueDate)) +
+            '（<span class="remaining ' + urgencyClass(entry.dueDate) + '">' +
+            escapeHtml(remainingLabel(entry.dueDate)) + "</span>）"
+          : "期限日未入力";
+      const extra = [entry.note, entry.refNo].filter(Boolean).map(escapeHtml).join("　");
+      return "<tr><th>" + typeLabelHtml(type) + "</th><td>" + due +
+        (extra ? '<span class="item-sub">' + extra + "</span>" : "") + "</td></tr>";
+    }).join("") + "</table>";
+  }
+
+  /* ---------- 車両情報の編集（その他の操作内から） ---------- */
+  function openVehicleEditForm(v) {
+    if (!isEditor()) return;
+    const dlg = openDialog("<h2>車両情報を編集する</h2>" +
+      field("所属先", '<input type="text" id="eAffiliation" value="' + escapeHtml(v.affiliation) + '" required>') +
+      field("置場", '<input type="text" id="ePlace" value="' + escapeHtml(v.place) + '" required>') +
+      field("車種・車両名", '<input type="text" id="eModel" value="' + escapeHtml(v.model) + '" required>') +
+      field("ナンバープレート", '<input type="text" id="ePlate" value="' + escapeHtml(v.plate) + '" required>') +
+      field("担当者（任意）", '<input type="text" id="eAssignee" value="' + escapeHtml(v.assignee || "") + '">') +
+      field("使用状況", '<input type="text" id="eStatus" value="' + escapeHtml(v.status || "使用中") + '">') +
+      '<label class="field"><span>公開範囲</span><span class="radio-row">' +
+      '<label><input type="radio" name="eVisibility" value="normal"' +
+      (v.visibility !== "limited" ? " checked" : "") + ">全員</label>" +
+      '<label><input type="radio" name="eVisibility" value="limited"' +
+      (v.visibility === "limited" ? " checked" : "") + ">限定</label></span></label>" +
+      '<p class="message">公開範囲を変えると、車両・期限・履歴が通常／限定のファイル間を移動します。' +
+      (state.user.limited ? "" : "限定にすると、あなた自身もこの車両を見られなくなります。") + "</p>" +
+      '<div class="btn-row"><button type="button" class="btn" id="cancelEditVehicle">やめる</button>' +
+      '<button type="button" class="btn primary" id="saveEditVehicle">保存する</button></div>');
+    dlg.querySelector("#cancelEditVehicle").addEventListener("click", () => openVehicleDetail(v.vehicleId));
+    dlg.querySelector("#saveEditVehicle").addEventListener("click", (e) => {
+      const checked = validateVehicleDraft({
+        affiliation: dlg.querySelector("#eAffiliation").value,
+        place: dlg.querySelector("#ePlace").value,
+        model: dlg.querySelector("#eModel").value,
+        plate: dlg.querySelector("#ePlate").value,
+        assignee: dlg.querySelector("#eAssignee").value,
+        status: dlg.querySelector("#eStatus").value,
+        visibility: dlg.querySelector('input[name="eVisibility"]:checked').value
+      });
+      if (checked.error) { showDialogError("入力不足", checked.error); return; }
+      if (findDuplicateVehicleDraft(state.vehicles, checked.value.plate, v.vehicleId)) {
+        showDialogError("重複しています",
+          "同じナンバープレートの車両がすでに登録されています。重複を防ぐため保存しませんでした。");
+        return;
+      }
+      runAction(() => api("updateVehicle", { vehicleId: v.vehicleId, vehicle: checked.value }),
+        e.currentTarget);
+    });
+  }
+
+  /* ---------- 基本情報（期限・保険など）の編集 ---------- */
+  function openBasicInfoForm(v) {
+    if (!isEditor()) return;
+    const types = basicFormTypes(v, state.schedules, state.types);
+    const draft = basicInfoDraft(v, state.schedules, state.types);
+    const blocks = types.map((type, i) => {
+      const entry = draft[type] || { dueDate: "", note: "", refNo: "" };
+      const dateLabel = isRecordOnlyType(type)
+        ? "交換日（記録のみ）"
+        : isRetiredType(type) ? "期限日（満了日・既存データ）" : "期限日（満了日）";
+      const intervalNote = defaultIntervalMonths(type)
+        ? '<p class="message">標準間隔の目安は' + defaultIntervalMonths(type) + "か月です。完了登録のときに次回期限の候補として出ます。</p>"
+        : "";
+      return '<fieldset class="basic-block"><legend>' + typeLabelHtml(type) + "</legend>" +
+        intervalNote +
+        field(dateLabel, '<input type="date" id="basicDue' + i + '" value="' +
+          escapeHtml(entry.dueDate) + '">') +
+        field("会社名・業者・メモ（任意）", '<input type="text" id="basicNote' + i + '" value="' +
+          escapeHtml(entry.note) + '" placeholder="例: ○○保険">') +
+        field("証券番号・番号等（任意）", '<input type="text" id="basicRef' + i + '" value="' +
+          escapeHtml(entry.refNo) + '">') +
+        "</fieldset>";
+    }).join("");
+    const dlg = openDialog("<h2>基本情報を編集する</h2><p>" + escapeHtml(vehicleLabel(v)) + "</p>" +
+      '<p class="message">期限日を入れると、カレンダー・期限一覧・通知に自動で反映されます。' +
+      "保険などを更新したら、新しい満了日をここへ入れ直してください。" +
+      "入れ忘れると、期限を過ぎた時点で期限切れ通知が届きます。" +
+      "期限日を空にすると、連携した予定も消えます。" +
+      "タイヤ交換は交換日の記録のみで、カレンダー・期限一覧・通知には出ません。" +
+      "自賠責は車検と一緒に更新されるため、法定点検は車検を受けていれば罰則がないため、" +
+      "どちらも個別管理から外しています（既存データがある車両ではそのまま残ります）。" +
+      "証券番号などは、この車両を見られる人全員に表示されます。</p>" +
+      blocks +
+      '<div class="btn-row"><button type="button" class="btn" id="cancelBasicInfo">やめる</button>' +
+      '<button type="button" class="btn primary" id="saveBasicInfo">保存する</button></div>');
+    dlg.querySelector("#cancelBasicInfo").addEventListener("click", () => openVehicleDetail(v.vehicleId));
+    dlg.querySelector("#saveBasicInfo").addEventListener("click", (e) => {
+      const input = {};
+      types.forEach((type, i) => {
+        input[type] = {
+          dueDate: dlg.querySelector("#basicDue" + i).value,
+          note: dlg.querySelector("#basicNote" + i).value,
+          refNo: dlg.querySelector("#basicRef" + i).value
+        };
+      });
+      const checked = validateBasicInfoDraft(input, state.types);
+      if (checked.error) { showDialogError("入力不足", checked.error); return; }
+      runAction(() => api("updateBasicInfo", { vehicleId: v.vehicleId, basicInfo: checked.value }),
+        e.currentTarget);
+    });
+  }
+
   /* ---------- 予定詳細・完了・予約 ---------- */
   function openScheduleDetail(scheduleId) {
     const sc = scheduleById(scheduleId);
@@ -972,6 +1252,7 @@ if (typeof document !== "undefined") {
       "<tr><th>種類</th><td>" + typeLabelHtml(sc.type) + "</td></tr>" +
       row("期限", formatDateJa(sc.dueDate) + "（" + remainingLabel(sc.dueDate) + "）") +
       row("前回実施日", sc.lastDoneDate ? formatDateJa(sc.lastDoneDate) : "—") +
+      (sc.source === "基本情報" ? row("連携", "車両の基本情報と連携中（基本情報を変えるとこの期限も変わります）") : "") +
       row("対応予定（予約）", sc.reservationDate
         ? formatDateJa(sc.reservationDate) + (sc.reservationTime ? " " + sc.reservationTime : "") +
           (sc.reservationNote ? "　" + sc.reservationNote : "")
@@ -1008,13 +1289,17 @@ if (typeof document !== "undefined") {
 
   function openCompleteForm(sc) {
     const today = toDateOnlyString(new Date());
-    const suggested = sc.intervalMonths ? addMonths(today, sc.intervalMonths) : "";
+    const suggested = !isRecordOnlyType(sc.type) && sc.intervalMonths
+      ? addMonths(today, sc.intervalMonths) : "";
     const dlg = openDialog("<h2>完了登録</h2><p>" + escapeHtml(vehicleLabel(vehicleById(sc.vehicleId))) +
       "　" + escapeHtml(sc.type) + "</p>" +
       field("完了日", '<input type="date" id="completedDate" value="' + today + '" required>') +
       field("次回期限（書類の正確な日付を入れてください）",
         '<input type="date" id="nextDueDate" value="' + escapeHtml(suggested) + '" required>') +
       (suggested ? '<p class="message">標準間隔（' + escapeHtml(sc.intervalMonths) + "か月）からの候補を表示しています。</p>" : "") +
+      (isRecordOnlyType(sc.type)
+        ? '<p class="message">タイヤ交換は交換日の記録のみです。交換日は車両詳細の基本情報へ入れてください。</p>'
+        : '<p class="message">次回期限は車両の基本情報にも自動で反映されます。</p>') +
       field("費用（任意・円）", '<input type="number" id="cost" min="0" inputmode="numeric">') +
       field("業者（任意）", '<input type="text" id="vendor">') +
       '<div class="btn-row"><button type="button" class="btn" id="backBtn">戻る</button>' +
@@ -1078,7 +1363,7 @@ if (typeof document !== "undefined") {
       showNotice("予定を追加できません", "先に「車両」画面から車両を登録してください。");
       return;
     }
-    const types = state.types && state.types.length ? state.types : Object.keys(TYPE_VISUALS);
+    const types = scheduleTypesFor(state.types);
     const selectedVehicleId = options.some((o) => o.vehicleId === init.vehicleId)
       ? init.vehicleId : options[0].vehicleId;
     const vehicleOptions = options.map((o) =>
@@ -1097,13 +1382,16 @@ if (typeof document !== "undefined") {
       field("対応予定日", '<input type="date" id="newScheduleReservationDate">') +
       field("時刻（任意）", '<input type="time" id="newScheduleReservationTime">') +
       field("予約先・メモ（任意）", '<input type="text" id="newScheduleReservationNote" placeholder="例: ○○自動車">') +
-      field("標準間隔（月・任意）", '<input type="number" id="newScheduleInterval" min="1" max="120" inputmode="numeric">') +
+      field("標準間隔（月・任意）", '<input type="number" id="newScheduleInterval" min="1" max="120" inputmode="numeric" value="' +
+        escapeHtml(defaultIntervalMonths(types[0])) + '">') +
       '<p class="message">予約を入れない場合は、対応予定日は空のままで大丈夫です。</p>' +
       '<div class="btn-row"><button type="button" class="btn" id="cancelSchedule">やめる</button>' +
       '<button type="button" class="btn primary" id="saveSchedule">追加する</button></div>');
     const typeSelect = dlg.querySelector("#newScheduleType");
     typeSelect.addEventListener("change", () => {
       dlg.querySelector("#newScheduleTypePreview").innerHTML = typeLabelHtml(typeSelect.value);
+      // 空気圧点検1か月・ワイパー取替6か月を初期値候補として入れ、変更できるようにする
+      dlg.querySelector("#newScheduleInterval").value = defaultIntervalMonths(typeSelect.value);
     });
     dlg.querySelector("#cancelSchedule").addEventListener("click", closeDialog);
     dlg.querySelector("#saveSchedule").addEventListener("click", (e) => {
@@ -1128,7 +1416,8 @@ if (typeof document !== "undefined") {
 
   /* ---------- 車両登録 ---------- */
   function openVehicleForm() {
-    const typeOptions = state.types.map((t) => "<option>" + escapeHtml(t) + "</option>").join("");
+    const vehicleTypes = scheduleTypesFor(state.types);
+    const typeOptions = vehicleTypes.map((t) => "<option>" + escapeHtml(t) + "</option>").join("");
     const dlg = openDialog("<h2>車両を登録する</h2>" +
       field("所属先", '<input type="text" id="vAffiliation" required>') +
       field("置場", '<input type="text" id="vPlace" required>') +
@@ -1141,10 +1430,14 @@ if (typeof document !== "undefined") {
       "<h3>最初の期限</h3>" +
       field("種類", '<select id="sType">' + typeOptions + "</select>") +
       field("期限日", '<input type="date" id="sDueDate">') +
-      field("標準間隔（月・任意）", '<input type="number" id="sInterval" min="1" max="120">') +
+      field("標準間隔（月・任意）", '<input type="number" id="sInterval" min="1" max="120" value="' +
+        escapeHtml(defaultIntervalMonths(vehicleTypes[0])) + '">') +
       '<p class="message">期限は後から「期限」画面やカレンダーの「予定を追加」から追加できます。種類が一覧にない場合は、管理者が設定シートへ追加してください。</p>' +
       '<div class="btn-row"><button type="button" class="btn" id="cancelVehicle">やめる</button>' +
       '<button type="button" class="btn primary" id="saveVehicle">登録する</button></div>');
+    dlg.querySelector("#sType").addEventListener("change", (e) => {
+      dlg.querySelector("#sInterval").value = defaultIntervalMonths(e.target.value);
+    });
     dlg.querySelector("#cancelVehicle").addEventListener("click", closeDialog);
     dlg.querySelector("#saveVehicle").addEventListener("click", (e) => {
       const vehicle = {
@@ -1204,7 +1497,7 @@ if (typeof document !== "undefined") {
       "iPhoneは共有メニューから「ホーム画面に追加」を選ぶと、アイコンから開けるようになります。</p></section>";
     html += '<section class="card settings-section"><h3>ログイン中</h3>' +
       "<p>" + escapeHtml(state.user.name || "") + "（" + escapeHtml(state.user.email) + "）</p>" +
-      '<p class="message">この端末では14日間ログインが保持されます' +
+      '<p class="message">この端末では30日間（約1ヶ月）ログインが保持されます' +
       (state.sessionExpiresAt
         ? "（" + escapeHtml(formatDateShort(toDateOnlyString(new Date(state.sessionExpiresAt)))) + "まで）"
         : "") +
