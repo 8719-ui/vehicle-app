@@ -518,6 +518,39 @@ function validateBasicInfoDraft(draft, types) {
   return { value: value };
 }
 
+
+// カレンダーの左右スワイプ判定。横移動が閾値以上で、縦移動より十分大きい
+// ときだけ月変更とみなす（縦スクロールと干渉しない）。
+// 戻り値: 左スワイプ（次月）=1、右スワイプ（前月）=-1、それ以外=0
+function swipeMonthDelta(dx, dy, threshold) {
+  const min = threshold || 48;
+  if (Math.abs(dx) < min) return 0;
+  if (Math.abs(dx) < Math.abs(dy) * 1.5) return 0;
+  return dx < 0 ? 1 : -1;
+}
+
+// 一括取込の項目一覧（サーバー側 importFieldDefinitions と同じ key・並び）
+function importFieldDefinitions(types) {
+  const fields = [
+    { key: "affiliation", label: "所属先" },
+    { key: "place", label: "置場" },
+    { key: "model", label: "車種・車両名" },
+    { key: "plate", label: "ナンバープレート" },
+    { key: "assignee", label: "担当者" },
+    { key: "status", label: "使用状況" },
+    { key: "visibility", label: "公開範囲（全員／限定）" }
+  ];
+  basicTypesFor(types).forEach((type) => {
+    fields.push({
+      key: "basic:" + type + ":dueDate",
+      label: type + (isRecordOnlyType(type) ? "の交換日（記録のみ）" : "の期限日（満了日）")
+    });
+    fields.push({ key: "basic:" + type + ":note", label: type + "の会社名・業者・メモ" });
+    fields.push({ key: "basic:" + type + ":refNo", label: type + "の証券番号・番号" });
+  });
+  return fields;
+}
+
 function escapeHtml(s) {
   return String(s === null || s === undefined ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -536,7 +569,7 @@ if (typeof module !== "undefined" && module.exports) {
     DEFAULT_TYPES, RETIRED_TYPES, RECORD_ONLY_TYPES, DEFAULT_INTERVAL_MONTHS,
     isRetiredType, isRecordOnlyType, defaultIntervalMonths, scheduleTypesFor,
     BASIC_TYPES, basicTypesFor, basicFormTypes, basicInfoDraft, validateBasicInfoDraft,
-    NOTIFY_TIMINGS, normalizeNotificationTimings,
+    NOTIFY_TIMINGS, normalizeNotificationTimings, swipeMonthDelta, importFieldDefinitions,
     idTokenExpiryMs, isIdTokenUsable, isSessionTokenUsable
   };
 }
@@ -558,7 +591,8 @@ if (typeof document !== "undefined") {
     calMonth: null,
     selectedDate: toDateOnlyString(new Date()),
     filters: { affiliation: "", place: "", query: "" },
-    busy: false          // 保存系アクションの二重送信防止
+    busy: false,         // 保存系アクションの二重送信防止
+    testMailCooldownUntil: 0 // テストメール連打抑止（この時刻までボタン無効）
   };
 
   const appEl = document.getElementById("app");
@@ -993,37 +1027,73 @@ if (typeof document !== "undefined") {
       '<span class="cal-chip reservation legend-chip">◆10:00</span> 対応予定（予約）</p></section>';
 
     const day = calendarDayItems(state.schedules, state.selectedDate);
-    html += '<div class="day-heading"><h2>' + escapeHtml(formatDateJa(state.selectedDate)) + "</h2>" +
-      (isEditor()
-        ? '<button type="button" class="btn primary add-schedule-day" id="addScheduleDayBtn">＋ この日に予定追加</button>'
-        : "") + "</div>";
-    html += "<h3>◆ 対応予定（予約）</h3>";
-    if (!day.reservations.length) html += '<p class="empty">この日の対応予定はありません。</p>';
-    html += '<div class="list">' + day.reservations.map((sc) => {
-      const v = vehicleById(sc.vehicleId);
-      const visual = typeVisual(sc.type);
-    return '<button type="button" class="item-card schedule-card" style="--type-color:' + visual.color +
-      '" data-schedule="' + escapeHtml(sc.scheduleId) + '">' +
-        '<span class="item-title">' + escapeHtml(sc.reservationTime || "時刻未定") + "　" +
-        escapeHtml(v ? v.model : "車両") + ' <span class="plate-last4">' +
-        escapeHtml(plateLast4(v && v.plate)) + "</span>　" + typeLabelHtml(sc.type) + "</span>" +
-        '<span class="item-sub">' + escapeHtml(sc.reservationNote || "") + "</span></button>";
-    }).join("") + "</div>";
-    html += "<h3>● 期限</h3>";
-    if (!day.deadlines.length) html += '<p class="empty">この日が期限の予定はありません。</p>';
-    html += '<div class="list">' + day.deadlines.map(scheduleCard).join("") + "</div>";
+    // その日の表示は、予約済みの対応予定 → この日期限 → 予定追加ボタンの順。
+    // 無いものの見出しや「ありません」は出さず、両方無ければ一文だけにする。
+    html += '<div class="day-heading"><h2>' + escapeHtml(formatDateJa(state.selectedDate)) + "</h2></div>";
+    if (day.reservations.length) {
+      html += "<h3>◆ 対応予定（予約）</h3>";
+      html += '<div class="list">' + day.reservations.map((sc) => {
+        const v = vehicleById(sc.vehicleId);
+        const visual = typeVisual(sc.type);
+        return '<button type="button" class="item-card schedule-card" style="--type-color:' + visual.color +
+          '" data-schedule="' + escapeHtml(sc.scheduleId) + '">' +
+          '<span class="item-title">' + escapeHtml(sc.reservationTime || "時刻未定") + "　" +
+          escapeHtml(v ? v.model : "車両") + ' <span class="plate-last4">' +
+          escapeHtml(plateLast4(v && v.plate)) + "</span>　" + typeLabelHtml(sc.type) + "</span>" +
+          '<span class="item-sub">' + escapeHtml(sc.reservationNote || "") + "</span></button>";
+      }).join("") + "</div>";
+    }
+    if (day.deadlines.length) {
+      html += "<h3>● 期限</h3>";
+      html += '<div class="list">' + day.deadlines.map(scheduleCard).join("") + "</div>";
+    }
+    if (!day.reservations.length && !day.deadlines.length) {
+      html += '<p class="empty">この日の予定はありません。</p>';
+    }
+    if (isEditor()) {
+      html += '<button type="button" class="btn primary block add-schedule-day" id="addScheduleDayBtn">＋ この日に予定追加</button>';
+    }
 
     appEl.innerHTML = html;
     document.getElementById("calPrev").addEventListener("click", () => moveMonth(-1));
     document.getElementById("calNext").addEventListener("click", () => moveMonth(1));
+    bindCalendarSwipe();
     appEl.querySelectorAll("[data-date]").forEach((el) => {
-      el.addEventListener("click", () => { state.selectedDate = el.getAttribute("data-date"); renderCalendar(); updateTabBar(); });
+      el.addEventListener("click", () => {
+        if (Date.now() - lastSwipeAt < 350) return; // スワイプ直後の誤タップ防止
+        state.selectedDate = el.getAttribute("data-date"); renderCalendar(); updateTabBar();
+      });
     });
     bindScheduleCards(appEl);
     const addDayBtn = document.getElementById("addScheduleDayBtn");
     if (addDayBtn) {
       addDayBtn.addEventListener("click", () => openScheduleForm({ dueDate: state.selectedDate }));
     }
+  }
+  let lastSwipeAt = 0;
+  // カレンダーを左右にスワイプして月を変える（ボタンも残す）。
+  // 縦スクロールと干渉しないよう、横移動が大きく縦より十分大きいときだけ反応する。
+  function bindCalendarSwipe() {
+    const card = appEl.querySelector(".cal-card");
+    if (!card) return;
+    let startX = null;
+    let startY = null;
+    card.addEventListener("touchstart", (e) => {
+      const t = e.changedTouches[0];
+      startX = t.clientX;
+      startY = t.clientY;
+    }, { passive: true });
+    card.addEventListener("touchend", (e) => {
+      if (startX === null) return;
+      const t = e.changedTouches[0];
+      const delta = swipeMonthDelta(t.clientX - startX, t.clientY - startY);
+      startX = null;
+      startY = null;
+      if (delta) {
+        lastSwipeAt = Date.now();
+        moveMonth(delta);
+      }
+    }, { passive: true });
   }
   function moveMonth(delta) {
     const d = new Date(state.calYear, state.calMonth - 1 + delta, 1);
@@ -1528,12 +1598,21 @@ if (typeof document !== "undefined") {
         (timings.indexOf(t.value) !== -1 ? " checked" : "") +
         (state.user.notification ? "" : " disabled") + "><span>" + t.label + "</span></label>"
       ).join("") +
-      "</div></section>";
+      "</div>" +
+      '<p class="message">文面を確認したいときは、ログイン中の本人（' +
+      escapeHtml(state.user.email) + "）宛にテストメールを送れます。</p>" +
+      '<button type="button" class="btn block" id="sendTestMail"' +
+      (Date.now() < state.testMailCooldownUntil ? " disabled" : "") +
+      ">テストメールを送る</button></section>";
     if (isEditor()) {
       html += '<section class="card settings-section"><h3>編集用入口</h3>' +
         "<p>スプレッドシートを直接開く入口です。</p>" +
         '<button type="button" class="btn block" id="editNormal">通常車両用スプレッドシート</button>' +
         '<button type="button" class="btn block" id="editLimited">限定車両用スプレッドシート</button></section>';
+      html += '<section class="card settings-section"><h3>管理表から一括取込</h3>' +
+        "<p>既存の管理表スプレッドシートの列を各項目へ対応付けて、車両情報をまとめて取り込みます。" +
+        "ナンバーが同じ車両は更新、無い車両は新規登録になります。</p>" +
+        '<button type="button" class="btn block" id="openImport">一括取込を開く</button></section>';
     }
     html += '<section class="card settings-section"><h3>はじめての方へ</h3>' +
       "<p>1. 管理者にGmailアドレスを申請してください</p>" +
@@ -1585,9 +1664,35 @@ if (typeof document !== "undefined") {
         saveNotificationSettings(() => { el.checked = !checked; });
       });
     });
+    document.getElementById("sendTestMail").addEventListener("click", async (e) => {
+      if (state.busy || Date.now() < state.testMailCooldownUntil) return;
+      state.busy = true;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "送信中…";
+      try {
+        // 宛先はサーバー側で本人登録アドレスに固定される（画面から指定しない）
+        const data = await api("sendTestNotification", {});
+        state.testMailCooldownUntil = Date.now() + 60000;
+        showNotice("テストメールを送りました",
+          (data && data.message) || "テストメールを送りました。");
+      } catch (err) {
+        showNotice("エラー", err.message);
+      } finally {
+        state.busy = false;
+        renderSettings();
+        updateTabBar();
+        if (Date.now() < state.testMailCooldownUntil) {
+          setTimeout(() => {
+            if (state.view === "settings" && !state.busy) renderSettings();
+          }, state.testMailCooldownUntil - Date.now() + 100);
+        }
+      }
+    });
     if (isEditor()) {
       document.getElementById("editNormal").addEventListener("click", () => openEditLink("normal"));
       document.getElementById("editLimited").addEventListener("click", () => openEditLink("limited"));
+      document.getElementById("openImport").addEventListener("click", openImportForm);
     }
     document.getElementById("logoutBtn").addEventListener("click", async (e) => {
       if (state.busy) return;
@@ -1625,6 +1730,212 @@ if (typeof document !== "undefined") {
     } finally {
       state.busy = false;
     }
+  }
+
+
+  /* ---------- 管理表からの一括取込（編集者のみ） ---------- */
+  const importState = {
+    source: "", sheetName: "", headerRow: 1, sheetNames: [], headers: [],
+    mapping: {}, defaults: { affiliation: "", place: "" }
+  };
+
+  function openImportForm() {
+    if (!isEditor()) return;
+    const dlg = openDialog("<h2>管理表から一括取込</h2>" +
+      '<p class="message">既存の管理表スプレッドシートを読み、列を各項目へ対応付けて取り込みます。' +
+      "内部データはアプリ用スプレッドシートに保存され、管理表そのものは変更しません。" +
+      "取込元は、管理者アカウントで開ける必要があります（管理者に共有されているか、管理者所有のファイル）。</p>" +
+      field("取込元スプレッドシートのURL（またはID）",
+        '<input type="text" id="importSource" value="' + escapeHtml(importState.source) +
+        '" placeholder="https://docs.google.com/spreadsheets/d/...">') +
+      field("シート名（空欄なら最初のシート）",
+        '<input type="text" id="importSheetName" value="' + escapeHtml(importState.sheetName) + '">') +
+      field("見出し行（見出しが書かれている行の番号）",
+        '<input type="number" id="importHeaderRow" min="1" max="50" inputmode="numeric" value="' +
+        escapeHtml(importState.headerRow) + '">') +
+      "<h3>空欄のときの既定値（任意）</h3>" +
+      '<p class="message">管理表に所属先・置場の列が無い場合は、ここへ入れておくと新規車両に使われます。</p>' +
+      field("所属先の既定値", '<input type="text" id="importDefaultAffiliation" value="' +
+        escapeHtml(importState.defaults.affiliation) + '">') +
+      field("置場の既定値", '<input type="text" id="importDefaultPlace" value="' +
+        escapeHtml(importState.defaults.place) + '">') +
+      '<div class="btn-row"><button type="button" class="btn" id="cancelImport">やめる</button>' +
+      '<button type="button" class="btn primary" id="inspectImport">見出しを読み込む</button></div>');
+    dlg.querySelector("#cancelImport").addEventListener("click", closeDialog);
+    dlg.querySelector("#inspectImport").addEventListener("click", async (e) => {
+      if (state.busy) return;
+      importState.source = dlg.querySelector("#importSource").value.trim();
+      importState.sheetName = dlg.querySelector("#importSheetName").value.trim();
+      importState.headerRow = Number(dlg.querySelector("#importHeaderRow").value) || 1;
+      importState.defaults = {
+        affiliation: dlg.querySelector("#importDefaultAffiliation").value.trim(),
+        place: dlg.querySelector("#importDefaultPlace").value.trim()
+      };
+      if (!importState.source) {
+        showDialogError("入力不足", "取込元スプレッドシートのURLを入れてください。");
+        return;
+      }
+      setBusy(true, e.currentTarget);
+      try {
+        const data = await api("importInspect", {
+          source: importState.source, sheetName: importState.sheetName,
+          headerRow: importState.headerRow
+        });
+        importState.sheetName = data.sheetName;
+        importState.sheetNames = data.sheetNames || [];
+        importState.headers = data.headers || [];
+        importState.mapping = data.suggestedMapping || {};
+        importState.spreadsheetName = data.spreadsheetName || "";
+        importState.dataRowCount = data.dataRowCount || 0;
+        setBusy(false, e.currentTarget);
+        openImportMapping();
+      } catch (err) {
+        setBusy(false, e.currentTarget);
+        showDialogError("読み込めませんでした", err.message);
+      }
+    });
+  }
+
+  function openImportMapping() {
+    const fields = importFieldDefinitions(state.types);
+    const headerOptions = (selected) =>
+      '<option value="-1"' + (selected === undefined || selected < 0 ? " selected" : "") +
+      ">（使わない）</option>" +
+      importState.headers.map((h) =>
+        '<option value="' + h.index + '"' + (h.index === selected ? " selected" : "") + ">" +
+        escapeHtml(h.letter + "列: " + (h.header || "（見出しなし）")) + "</option>").join("");
+    let lastGroup = "";
+    const rows = fields.map((f, i) => {
+      const group = f.key.indexOf("basic:") === 0 ? f.key.split(":")[1] : "車両の基本項目";
+      const heading = group !== lastGroup ? "<h3>" + escapeHtml(group) + "</h3>" : "";
+      lastGroup = group;
+      return heading + field(f.label,
+        '<select id="importField' + i + '">' + headerOptions(importState.mapping[f.key]) + "</select>");
+    }).join("");
+    const sheetSelect = importState.sheetNames.length > 1
+      ? field("シート", '<select id="importSheetSelect">' +
+          importState.sheetNames.map((name) =>
+            "<option" + (name === importState.sheetName ? " selected" : "") + ">" +
+            escapeHtml(name) + "</option>").join("") + "</select>")
+      : "";
+    const dlg = openDialog("<h2>列の対応付け</h2>" +
+      '<p class="message">' + escapeHtml(importState.spreadsheetName || "取込元") +
+      "／" + escapeHtml(importState.sheetName) + "（データ " + importState.dataRowCount + "行）" +
+      "見出しから自動で推定した対応付けを入れています。違うものは選び直してください。" +
+      "ナンバープレートは車両の照合に使うため必須です。空欄のセルは既存の値を消しません。</p>" +
+      sheetSelect + rows +
+      '<div class="btn-row"><button type="button" class="btn" id="backImport">戻る</button>' +
+      '<button type="button" class="btn primary" id="previewImport">プレビュー</button></div>');
+    const collectMapping = () => {
+      const mapping = {};
+      fields.forEach((f, i) => {
+        mapping[f.key] = Number(dlg.querySelector("#importField" + i).value);
+      });
+      return mapping;
+    };
+    const sheetSel = dlg.querySelector("#importSheetSelect");
+    if (sheetSel) {
+      sheetSel.addEventListener("change", async () => {
+        if (state.busy) return;
+        importState.sheetName = sheetSel.value;
+        setBusy(true, sheetSel);
+        try {
+          const data = await api("importInspect", {
+            source: importState.source, sheetName: importState.sheetName,
+            headerRow: importState.headerRow
+          });
+          importState.headers = data.headers || [];
+          importState.mapping = data.suggestedMapping || {};
+          importState.dataRowCount = data.dataRowCount || 0;
+          setBusy(false, sheetSel);
+          openImportMapping();
+        } catch (err) {
+          setBusy(false, sheetSel);
+          showDialogError("読み込めませんでした", err.message);
+        }
+      });
+    }
+    dlg.querySelector("#backImport").addEventListener("click", openImportForm);
+    dlg.querySelector("#previewImport").addEventListener("click", async (e) => {
+      if (state.busy) return;
+      importState.mapping = collectMapping();
+      if (importState.mapping.plate < 0) {
+        showDialogError("入力不足", "ナンバープレートに対応する列を選んでください。");
+        return;
+      }
+      setBusy(true, e.currentTarget);
+      try {
+        const data = await api("importPreview", importPayload());
+        setBusy(false, e.currentTarget);
+        openImportPreview(data);
+      } catch (err) {
+        setBusy(false, e.currentTarget);
+        showDialogError("プレビューできませんでした", err.message);
+      }
+    });
+  }
+
+  function importPayload() {
+    return {
+      source: importState.source, sheetName: importState.sheetName,
+      headerRow: importState.headerRow, mapping: importState.mapping,
+      defaults: importState.defaults
+    };
+  }
+
+  function importRowsHtml(rows) {
+    const label = { create: "新規", update: "更新", error: "エラー" };
+    const shown = (rows || []).slice(0, 100);
+    let html = '<div class="list">' + shown.map((r) =>
+      '<div class="item-card"><span class="item-title">' + r.rowNumber + "行目　" +
+      escapeHtml(label[r.action] || r.action) + "　" +
+      escapeHtml([r.model, r.plate].filter(Boolean).join("　")) +
+      (r.visibility === "limited" ? '　<span class="badge limited">限定</span>' : "") + "</span>" +
+      (r.errors && r.errors.length
+        ? '<span class="item-sub import-error">' + escapeHtml(r.errors.join("／")) + "</span>" : "") +
+      "</div>").join("") + "</div>";
+    if ((rows || []).length > shown.length) {
+      html += '<p class="message">ほか' + (rows.length - shown.length) + "行は省略しています。</p>";
+    }
+    return html;
+  }
+
+  function openImportPreview(data) {
+    const c = data.counts || {};
+    const applicable = (c.create || 0) + (c.update || 0);
+    const dlg = openDialog("<h2>取込プレビュー</h2>" +
+      '<p class="message">新規 ' + (c.create || 0) + "件／更新 " + (c.update || 0) +
+      "件／エラー " + (c.error || 0) + "件（空行 " + (c.skip || 0) + "件は除く）。" +
+      "エラー行は取り込まれません。更新では、空欄のセルは既存の値を消しません。</p>" +
+      importRowsHtml(data.rows) +
+      '<div class="btn-row"><button type="button" class="btn" id="backMapping">対応付けに戻る</button>' +
+      '<button type="button" class="btn primary" id="applyImport"' +
+      (applicable ? "" : " disabled") + ">この内容で取り込む</button></div>");
+    dlg.querySelector("#backMapping").addEventListener("click", openImportMapping);
+    dlg.querySelector("#applyImport").addEventListener("click", async (e) => {
+      if (state.busy) return;
+      setBusy(true, e.currentTarget);
+      try {
+        const result = await api("importApply", importPayload());
+        await reload();
+        setBusy(false, e.currentTarget);
+        const a = result.applied || {};
+        const resultDlg = openDialog("<h2>取込結果</h2>" +
+          '<p class="message">新規 ' + (a.create || 0) + "件／更新 " + (a.update || 0) +
+          "件／エラー " + (a.error || 0) + "件でした。" +
+          "エラー行は管理表か対応付けを直して、もう一度取り込んでください" +
+          "（取り込み済みの車両は更新になるため、二重には増えません）。</p>" +
+          importRowsHtml(result.results) +
+          '<div class="btn-row"><button type="button" class="btn primary" id="closeImportResult">閉じる</button></div>');
+        resultDlg.querySelector("#closeImportResult").addEventListener("click", () => {
+          closeDialog();
+          render();
+        });
+      } catch (err) {
+        setBusy(false, e.currentTarget);
+        showDialogError("取り込めませんでした", err.message);
+      }
+    });
   }
 
   /* ---------- 画面切替 ---------- */

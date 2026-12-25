@@ -24,6 +24,7 @@ html[data-fontsize="xlarge"] { --fs: 20px; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
+html { background: var(--bg); }
 body {
   font-family: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", "Yu Gothic", Meiryo, sans-serif;
   font-size: var(--fs);
@@ -31,6 +32,10 @@ body {
   color: var(--text);
   background: var(--bg);
   -webkit-text-size-adjust: 100%;
+  /* スマホ最上部のぼかし対策: iOSの半透明なステータス/ツールバー領域の下に
+     内容が潜り込まないよう、安全領域の分だけ上部に余白を確保する。
+     backdrop-filter やグラデーションは使っていない。 */
+  overscroll-behavior-y: none;
 }
 h1 { font-size: 1.5em; margin: 0 0 0.6em; }
 h2 { font-size: 1.2em; margin: 0 0 0.5em; }
@@ -41,7 +46,7 @@ button { cursor: pointer; }
 
 /* 上部ヘッダーは廃止（表示領域を広くするため）。役割・表示台数は設定画面に出す。 */
 
-.app-main { max-width: 880px; margin: 0 auto; padding: 0.55em 0.65em 5.2em; }
+.app-main { max-width: 880px; margin: 0 auto; padding: 0.55em 0.65em 5.2em; padding-top: calc(0.55em + env(safe-area-inset-top)); }
 .card {
   background: var(--card); border: 1px solid var(--border); border-radius: 12px;
   padding: 1em; margin: 0 0 0.9em;
@@ -179,11 +184,11 @@ textarea { min-height: 4.5em; }
    全枠同高で、スマホで月全体が見渡せる高さに収める。 */
 .cal-card {
   background: #fff;
-  margin: -0.55em -0.65em 0.9em;
+  margin: 0 -0.65em 0.9em;
   padding: 0.55em 0.3em 0.45em;
 }
 html[data-fontsize="large"] .cal-card,
-html[data-fontsize="xlarge"] .cal-card { margin: -0.9em -0.8em 1em; }
+html[data-fontsize="xlarge"] .cal-card { margin: 0 -0.8em 1em; }
 .cal-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: 0.6em; margin: 0 0.25em 0.35em;
@@ -196,6 +201,7 @@ html[data-fontsize="xlarge"] .cal-card { margin: -0.9em -0.8em 1em; }
   min-height: 44px; min-width: 52px; padding: 0.2em 0.7em;
   font-size: 1.35em; line-height: 1; border-radius: 999px;
 }
+.cal-card { touch-action: pan-y; }
 .cal-grid {
   display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 2px;
@@ -369,3 +375,8 @@ html[data-fontsize="xlarge"] .detail-table th { width: 7em; }
 }
 .basic-block legend { font-weight: 800; padding: 0 0.3em; }
 .basic-block label.field { margin: 0.55em 0; }
+
+/* 一括取込プレビュー・結果のエラー行 */
+.import-error { color: var(--danger); font-weight: 700; }
+/* カレンダー下の予定追加は、その日の予定より後に置く */
+.add-schedule-day { margin-top: 0.9em; }
