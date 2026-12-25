@@ -293,3 +293,20 @@ html[data-fontsize="xlarge"] .detail-table th { width: 7em; }
   animation: spin 0.9s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* 予定追加の入口。期限一覧では浮かせて、一覧の行の高さ・表示件数を圧迫しない */
+.add-schedule-fab {
+  position: fixed; right: 0.9em; z-index: 30;
+  bottom: calc(58px + env(safe-area-inset-bottom) + 0.8em);
+  min-height: 52px; padding: 0.65em 1.25em; border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(14, 47, 79, 0.35);
+}
+.day-heading {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 0.6em; flex-wrap: wrap; margin: 0.2em 0 0.4em;
+}
+.day-heading h2 { margin: 0; }
+.add-schedule-day { min-height: 48px; }
+.type-select-row { display: flex; align-items: center; gap: 0.6em; }
+.type-select-row select { flex: 1 1 auto; min-width: 0; }
+.type-select-row > span { flex: 0 0 auto; }

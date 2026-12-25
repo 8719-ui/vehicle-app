@@ -256,6 +256,70 @@ function typeLabelHtml(type) {
     '<span>' + escapeHtml(type || "その他") + "</span></span>";
 }
 
+
+// 予定追加フォームの車両選択肢。限定車両は権限がある人だけに出し、
+// 同じ車種でも車種＋ナンバー下4桁（＋所属先／置場）で区別できる形にする。
+function scheduleVehicleOptions(vehicles, user) {
+  const canLimited = !!(user && user.limited);
+  return (vehicles || [])
+    .filter((v) => v && v.vehicleId && (v.visibility !== "limited" || canLimited))
+    .slice()
+    .sort((a, b) =>
+      String(a.affiliation || "").localeCompare(String(b.affiliation || ""), "ja") ||
+      String(a.model || "").localeCompare(String(b.model || ""), "ja") ||
+      String(a.plate || "").localeCompare(String(b.plate || ""), "ja"))
+    .map((v) => ({
+      vehicleId: v.vehicleId,
+      label: vehicleLabel(v) + "（" + (v.affiliation || "所属先未設定") + "／" +
+        (v.place || "置場未設定") + (v.visibility === "limited" ? "・限定" : "") + "）",
+      visibility: v.visibility || "normal"
+    }));
+}
+
+// 予定追加の入力を検証し、送信用に整える。問題があれば error に文言を入れる。
+function validateScheduleDraft(draft) {
+  const d = draft || {};
+  const value = {
+    vehicleId: String(d.vehicleId || "").trim(),
+    type: String(d.type || "").trim(),
+    dueDate: String(d.dueDate || "").trim(),
+    reservationDate: String(d.reservationDate || "").trim(),
+    reservationTime: String(d.reservationTime || "").trim(),
+    reservationNote: String(d.reservationNote || "").trim(),
+    intervalMonths: d.intervalMonths === "" || d.intervalMonths === null || d.intervalMonths === undefined
+      ? "" : Number(d.intervalMonths)
+  };
+  const dateOk = (x) => /^\d{4}-\d{2}-\d{2}$/.test(x) && !!parseDateOnly(x) &&
+    toDateOnlyString(parseDateOnly(x)) === x;
+  if (!value.vehicleId) return { error: "車両を選んでください。" };
+  if (!value.type) return { error: "種類を選んでください。" };
+  if (!dateOk(value.dueDate)) return { error: "期限日を入れてください。" };
+  if (value.reservationDate && !dateOk(value.reservationDate)) {
+    return { error: "対応予定日が正しくありません。" };
+  }
+  if (!value.reservationDate && (value.reservationTime || value.reservationNote)) {
+    return { error: "予約の時刻・予約先を入れる場合は、対応予定日も入れてください。" };
+  }
+  if (value.reservationTime && !/^([01]\d|2[0-3]):[0-5]\d$/.test(value.reservationTime)) {
+    return { error: "予約の時刻が正しくありません。" };
+  }
+  if (value.intervalMonths !== "" &&
+      (!Number.isInteger(value.intervalMonths) || value.intervalMonths < 1 || value.intervalMonths > 120)) {
+    return { error: "標準間隔は1〜120か月で入れてください。" };
+  }
+  return { value: value };
+}
+
+// 同一車両・同種類・同期限日の既存予定を探す（送信前の重複チェック用。
+// 最終判定はサーバー側でも行う）
+function findDuplicateScheduleDraft(schedules, draft) {
+  if (!draft) return null;
+  return (schedules || []).find((sc) =>
+    sc.vehicleId === draft.vehicleId &&
+    String(sc.type || "").trim() === String(draft.type || "").trim() &&
+    String(sc.dueDate || "") === String(draft.dueDate || "")) || null;
+}
+
 function escapeHtml(s) {
   return String(s === null || s === undefined ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -267,7 +331,8 @@ if (typeof module !== "undefined" && module.exports) {
     parseDateOnly, toDateOnlyString, daysUntil, remainingLabel, urgencyClass,
     formatDateJa, formatDateShort, plateLast4, vehicleLabel, filterVehicles,
     uniqueValues, sortSchedules, summarize, calendarDayItems, calendarCells,
-    addMonths, escapeHtml, TYPE_VISUALS, typeVisual, typeIconSvg, typeLabelHtml,
+    addMonths, escapeHtml, scheduleVehicleOptions, validateScheduleDraft,
+    findDuplicateScheduleDraft, TYPE_VISUALS, typeVisual, typeIconSvg, typeLabelHtml,
     NOTIFY_TIMINGS, normalizeNotificationTimings,
     idTokenExpiryMs, isIdTokenUsable, isSessionTokenUsable
   };
@@ -681,8 +746,13 @@ if (typeof document !== "undefined") {
     html += '<h2 class="list-heading">期限順一覧</h2>';
     if (!sorted.length) html += '<p class="empty">登録されている期限はありません。</p>';
     html += '<div class="list">' + sorted.map(scheduleCard).join("") + "</div>";
+    if (isEditor()) {
+      html += '<button type="button" class="btn primary add-schedule-fab" id="addScheduleBtn">＋ 予定を追加</button>';
+    }
     appEl.innerHTML = html;
     bindScheduleCards(appEl);
+    const addBtn = document.getElementById("addScheduleBtn");
+    if (addBtn) addBtn.addEventListener("click", () => openScheduleForm({ dueDate: toDateOnlyString(new Date()) }));
   }
 
   /* ---------- カレンダー ---------- */
@@ -725,7 +795,10 @@ if (typeof document !== "undefined") {
     html += '<p class="cal-legend"><span class="deadline">●</span> 期限（アイコンと色は種類）　<span class="reservation">◆</span> 対応予定（予約・時刻付き）</p></section>';
 
     const day = calendarDayItems(state.schedules, state.selectedDate);
-    html += "<h2>" + escapeHtml(formatDateJa(state.selectedDate)) + "</h2>";
+    html += '<div class="day-heading"><h2>' + escapeHtml(formatDateJa(state.selectedDate)) + "</h2>" +
+      (isEditor()
+        ? '<button type="button" class="btn primary add-schedule-day" id="addScheduleDayBtn">＋ この日に予定追加</button>'
+        : "") + "</div>";
     html += "<h3>◆ 対応予定（予約）</h3>";
     if (!day.reservations.length) html += '<p class="empty">この日の対応予定はありません。</p>';
     html += '<div class="list">' + day.reservations.map((sc) => {
@@ -749,6 +822,10 @@ if (typeof document !== "undefined") {
       el.addEventListener("click", () => { state.selectedDate = el.getAttribute("data-date"); renderCalendar(); updateHeader(); });
     });
     bindScheduleCards(appEl);
+    const addDayBtn = document.getElementById("addScheduleDayBtn");
+    if (addDayBtn) {
+      addDayBtn.addEventListener("click", () => openScheduleForm({ dueDate: state.selectedDate }));
+    }
   }
   function moveMonth(delta) {
     const d = new Date(state.calYear, state.calMonth - 1 + delta, 1);
@@ -821,6 +898,9 @@ if (typeof document !== "undefined") {
     html += schedules.length
       ? '<div class="list">' + schedules.map(scheduleCard).join("") + "</div>"
       : '<p class="empty">登録されている期限はありません。</p>';
+    if (isEditor()) {
+      html += '<button type="button" class="btn primary block" id="addScheduleForVehicle">＋ この車両に予定を追加</button>';
+    }
     if (history.length) {
       html += "<h3>最近の整備履歴</h3>" + history.map((h) =>
         "<p>" + escapeHtml(formatDateShort(h.completedDate)) + "　" + typeLabelHtml(h.type) +
@@ -840,6 +920,11 @@ if (typeof document !== "undefined") {
     const dlg = openDialog(html);
     bindScheduleCards(dlg);
     dlg.querySelector("#closeDetail").addEventListener("click", closeDialog);
+    const addScheduleBtn = dlg.querySelector("#addScheduleForVehicle");
+    if (addScheduleBtn) {
+      addScheduleBtn.addEventListener("click", () =>
+        openScheduleForm({ vehicleId: vehicleId, dueDate: toDateOnlyString(new Date()) }));
+    }
     const toggle = dlg.querySelector("#toggleVisibility");
     if (toggle) {
       toggle.addEventListener("click", () => {
@@ -983,6 +1068,64 @@ if (typeof document !== "undefined") {
     return '<label class="field"><span>' + escapeHtml(label) + "</span>" + inputHtml + "</label>";
   }
 
+
+  /* ---------- 予定（期限）追加 ---------- */
+  function openScheduleForm(initial) {
+    if (!isEditor()) return;
+    const init = initial || {};
+    const options = scheduleVehicleOptions(state.vehicles, state.user);
+    if (!options.length) {
+      showNotice("予定を追加できません", "先に「車両」画面から車両を登録してください。");
+      return;
+    }
+    const types = state.types && state.types.length ? state.types : Object.keys(TYPE_VISUALS);
+    const selectedVehicleId = options.some((o) => o.vehicleId === init.vehicleId)
+      ? init.vehicleId : options[0].vehicleId;
+    const vehicleOptions = options.map((o) =>
+      '<option value="' + escapeHtml(o.vehicleId) + '"' +
+      (o.vehicleId === selectedVehicleId ? " selected" : "") + ">" + escapeHtml(o.label) + "</option>"
+    ).join("");
+    const typeOptions = types.map((t) => "<option>" + escapeHtml(t) + "</option>").join("");
+    const dlg = openDialog("<h2>予定を追加する</h2>" +
+      field("車両（車種＋ナンバー下4桁）", '<select id="newScheduleVehicle">' + vehicleOptions + "</select>") +
+      '<label class="field"><span>種類</span><span class="type-select-row">' +
+      '<select id="newScheduleType">' + typeOptions + '</select><span id="newScheduleTypePreview">' +
+      typeLabelHtml(types[0]) + "</span></span></label>" +
+      field("期限日", '<input type="date" id="newScheduleDueDate" value="' +
+        escapeHtml(init.dueDate || toDateOnlyString(new Date())) + '" required>') +
+      "<h3>対応予定（予約・任意）</h3>" +
+      field("対応予定日", '<input type="date" id="newScheduleReservationDate">') +
+      field("時刻（任意）", '<input type="time" id="newScheduleReservationTime">') +
+      field("予約先・メモ（任意）", '<input type="text" id="newScheduleReservationNote" placeholder="例: ○○自動車">') +
+      field("標準間隔（月・任意）", '<input type="number" id="newScheduleInterval" min="1" max="120" inputmode="numeric">') +
+      '<p class="message">予約を入れない場合は、対応予定日は空のままで大丈夫です。</p>' +
+      '<div class="btn-row"><button type="button" class="btn" id="cancelSchedule">やめる</button>' +
+      '<button type="button" class="btn primary" id="saveSchedule">追加する</button></div>');
+    const typeSelect = dlg.querySelector("#newScheduleType");
+    typeSelect.addEventListener("change", () => {
+      dlg.querySelector("#newScheduleTypePreview").innerHTML = typeLabelHtml(typeSelect.value);
+    });
+    dlg.querySelector("#cancelSchedule").addEventListener("click", closeDialog);
+    dlg.querySelector("#saveSchedule").addEventListener("click", (e) => {
+      const checked = validateScheduleDraft({
+        vehicleId: dlg.querySelector("#newScheduleVehicle").value,
+        type: typeSelect.value,
+        dueDate: dlg.querySelector("#newScheduleDueDate").value,
+        reservationDate: dlg.querySelector("#newScheduleReservationDate").value,
+        reservationTime: dlg.querySelector("#newScheduleReservationTime").value,
+        reservationNote: dlg.querySelector("#newScheduleReservationNote").value,
+        intervalMonths: dlg.querySelector("#newScheduleInterval").value
+      });
+      if (checked.error) { showDialogError("入力不足", checked.error); return; }
+      if (findDuplicateScheduleDraft(state.schedules, checked.value)) {
+        showDialogError("重複しています",
+          "同じ車両・同じ種類・同じ期限日の予定がすでにあります。重複する予定は先に削除してください。");
+        return;
+      }
+      runAction(() => api("createSchedule", checked.value), e.currentTarget);
+    });
+  }
+
   /* ---------- 車両登録 ---------- */
   function openVehicleForm() {
     const typeOptions = state.types.map((t) => "<option>" + escapeHtml(t) + "</option>").join("");
@@ -999,7 +1142,7 @@ if (typeof document !== "undefined") {
       field("種類", '<select id="sType">' + typeOptions + "</select>") +
       field("期限日", '<input type="date" id="sDueDate">') +
       field("標準間隔（月・任意）", '<input type="number" id="sInterval" min="1" max="120">') +
-      '<p class="message">期限は後からスプレッドシートで追加できます。種類が一覧にない場合は、管理者が設定シートへ追加してください。</p>' +
+      '<p class="message">期限は後から「期限」画面やカレンダーの「予定を追加」から追加できます。種類が一覧にない場合は、管理者が設定シートへ追加してください。</p>' +
       '<div class="btn-row"><button type="button" class="btn" id="cancelVehicle">やめる</button>' +
       '<button type="button" class="btn primary" id="saveVehicle">登録する</button></div>');
     dlg.querySelector("#cancelVehicle").addEventListener("click", closeDialog);
