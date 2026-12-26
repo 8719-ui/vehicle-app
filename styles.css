@@ -17,6 +17,8 @@
   --ok: #14632f;
   --ok-bg: #e6f4ea;
   --accent: #0b57d0;
+  /* 最上部の薄い帯の高さ: 安全領域分＋区切り線程度の6px */
+  --top-strip-h: calc(env(safe-area-inset-top) + 6px);
 }
 html[data-fontsize="standard"] { --fs: 16px; }
 html[data-fontsize="large"] { --fs: 18px; }
@@ -32,8 +34,7 @@ body {
   color: var(--text);
   background: var(--bg);
   -webkit-text-size-adjust: 100%;
-  /* スマホ最上部のぼかし対策: iOSの半透明なステータス/ツールバー領域の下に
-     内容が潜り込まないよう、安全領域の分だけ上部に余白を確保する。
+  /* スマホ最上部のぼかし対策は .top-strip（固定の不透明帯）で行う。
      backdrop-filter やグラデーションは使っていない。 */
   overscroll-behavior-y: none;
 }
@@ -44,9 +45,19 @@ p { margin: 0.4em 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 
-/* 上部ヘッダーは廃止（表示領域を広くするため）。役割・表示台数は設定画面に出す。 */
+/* 上部ヘッダーは廃止（表示領域を広くするため）。役割・表示台数は設定画面に出す。
+   代わりに最上部へ区切り線程度の薄い不透明帯を固定する。安全領域分＋6pxだけの
+   高さで表示を圧迫せず、スクロールした内容はこの帯の下に隠れて、iOSの半透明な
+   ステータス/ツールバー領域越しにぼけて見えることがない。帯はテーマカラーと
+   同じ青の単色で、半透明バー越しでも単色のままに見える。 */
+.top-strip {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 35;
+  height: var(--top-strip-h);
+  background: #0a6fc0;
+  border-bottom: 1px solid #075a99;
+}
 
-.app-main { max-width: 880px; margin: 0 auto; padding: 0.55em 0.65em 5.2em; padding-top: calc(0.55em + env(safe-area-inset-top)); }
+.app-main { max-width: 880px; margin: 0 auto; padding: 0.55em 0.65em 5.2em; padding-top: calc(0.55em + var(--top-strip-h)); }
 .card {
   background: var(--card); border: 1px solid var(--border); border-radius: 12px;
   padding: 1em; margin: 0 0 0.9em;
@@ -202,6 +213,20 @@ html[data-fontsize="xlarge"] .cal-card { margin: 0 -0.8em 1em; }
   font-size: 1.35em; line-height: 1; border-radius: 999px;
 }
 .cal-card { touch-action: pan-y; }
+/* スワイプ指追従: 前月・当月・翌月の3面を横一列にし、当月（中央）を
+   transform だけで動かす。再描画を伴わないのでスマホでも軽い。 */
+.cal-viewport { overflow: hidden; }
+.cal-track {
+  display: flex;
+  transform: translate3d(-100%, 0, 0);
+  will-change: transform;
+}
+.cal-panel { flex: 0 0 100%; min-width: 0; pointer-events: none; }
+.cal-panel-current { pointer-events: auto; }
+.cal-track-settling { transition: transform 220ms ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .cal-track-settling { transition: none; }
+}
 .cal-grid {
   display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 2px;

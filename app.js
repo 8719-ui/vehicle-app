@@ -529,6 +529,32 @@ function swipeMonthDelta(dx, dy, threshold) {
   return dx < 0 ? 1 : -1;
 }
 
+// スワイプの方向ロック判定。少し動いた時点で横・縦どちらかを決め、
+// 横のときだけ指追従を始め、縦のときは通常の縦スクロールに任せる。
+// 戻り値: "x"（横）/"y"（縦）/""（まだ判定できない）
+function swipeAxis(dx, dy) {
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return "";
+  return Math.abs(dx) >= Math.abs(dy) * 1.2 ? "x" : "y";
+}
+
+// 指追従の横移動量。隣の月が完全に入る位置（±画面幅）で止める。
+function swipeDragOffset(dx, width) {
+  if (!width || width <= 0) return dx;
+  return Math.max(-width, Math.min(width, dx));
+}
+
+// 指を離したときの確定判定。48px以上、または画面幅の35%以上を
+// 横優位で動かしていれば月を切り替え、それ以外は元の位置へ戻す。
+function swipeSettleDelta(dx, dy, width) {
+  const delta = swipeMonthDelta(dx, dy);
+  if (delta) return delta;
+  if (width > 0 && Math.abs(dx) >= width * 0.35 &&
+      Math.abs(dx) >= Math.abs(dy) * 1.5) {
+    return dx < 0 ? 1 : -1;
+  }
+  return 0;
+}
+
 // 一括取込の項目一覧（サーバー側 importFieldDefinitions と同じ key・並び）
 function importFieldDefinitions(types) {
   const fields = [
@@ -569,7 +595,8 @@ if (typeof module !== "undefined" && module.exports) {
     DEFAULT_TYPES, RETIRED_TYPES, RECORD_ONLY_TYPES, DEFAULT_INTERVAL_MONTHS,
     isRetiredType, isRecordOnlyType, defaultIntervalMonths, scheduleTypesFor,
     BASIC_TYPES, basicTypesFor, basicFormTypes, basicInfoDraft, validateBasicInfoDraft,
-    NOTIFY_TIMINGS, normalizeNotificationTimings, swipeMonthDelta, importFieldDefinitions,
+    NOTIFY_TIMINGS, normalizeNotificationTimings, swipeMonthDelta, swipeAxis,
+    swipeDragOffset, swipeSettleDelta, importFieldDefinitions,
     idTokenExpiryMs, isIdTokenUsable, isSessionTokenUsable
   };
 }
@@ -985,17 +1012,14 @@ if (typeof document !== "undefined") {
   /* ---------- カレンダー ---------- */
   // 枠線をほぼ無くし、日付は左上に小さく、予定は種類色の淡い背景チップで
   // 4文字程度読める形にする。選択日は黒背景。チップは最大3段＋「他○件」。
-  function renderCalendar() {
-    const cells = calendarCells(state.calYear, state.calMonth);
+  // 1か月分のグリッドHTML。スワイプ追従用に前月・当月・翌月の3面を並べる。
+  // interactive=false の面（前月・翌月）は見せるだけで、タップ・フォーカス不可。
+  function calendarGridHtml(year, month, interactive) {
+    const cells = calendarCells(year, month);
     const todayStr = toDateOnlyString(new Date());
-    let html = '<section class="cal-card"><div class="cal-head">' +
-      '<div class="cal-title"><span class="cal-month">' + state.calMonth + '月</span>' +
-      '<span class="cal-year">' + state.calYear + "年</span></div>" +
-      '<div class="cal-nav">' +
-      '<button type="button" class="btn cal-nav-btn" id="calPrev" aria-label="前月">‹</button>' +
-      '<button type="button" class="btn cal-nav-btn" id="calNext" aria-label="次月">›</button></div></div>';
-    html += '<div class="cal-grid">' + ["日", "月", "火", "水", "木", "金", "土"]
-      .map((d, i) => '<div class="cal-dow' + (i === 0 ? " sun" : i === 6 ? " sat" : "") + '">' + d + "</div>").join("");
+    let html = '<div class="cal-grid" data-cal-month="' + year + "-" + month + '">' +
+      ["日", "月", "火", "水", "木", "金", "土"]
+        .map((d, i) => '<div class="cal-dow' + (i === 0 ? " sun" : i === 6 ? " sat" : "") + '">' + d + "</div>").join("");
     cells.forEach((cell) => {
       const items = calendarDayItems(state.schedules, cell.date);
       const result = calendarChips(items, 3);
@@ -1018,11 +1042,32 @@ if (typeof document !== "undefined") {
       html += '<button type="button" class="cal-cell' + (cell.inMonth ? "" : " outside") +
         (dow === 0 ? " sun" : dow === 6 ? " sat" : "") +
         (cell.date === todayStr ? " today" : "") + (cell.date === state.selectedDate ? " selected" : "") +
-        '" data-date="' + cell.date + '" aria-label="' + escapeHtml(aria) +
-        '" aria-pressed="' + (cell.date === state.selectedDate ? "true" : "false") +
-        '"><span class="cal-day">' + cell.day + "</span>" + marks + "</button>";
+        '"' + (interactive
+          ? ' data-date="' + cell.date + '" aria-label="' + escapeHtml(aria) +
+            '" aria-pressed="' + (cell.date === state.selectedDate ? "true" : "false") + '"'
+          : ' tabindex="-1" aria-hidden="true"') +
+        '><span class="cal-day">' + cell.day + "</span>" + marks + "</button>";
     });
-    html += "</div>";
+    return html + "</div>";
+  }
+  function renderCalendar() {
+    let html = '<section class="cal-card"><div class="cal-head">' +
+      '<div class="cal-title"><span class="cal-month">' + state.calMonth + '月</span>' +
+      '<span class="cal-year">' + state.calYear + "年</span></div>" +
+      '<div class="cal-nav">' +
+      '<button type="button" class="btn cal-nav-btn" id="calPrev" aria-label="前月">‹</button>' +
+      '<button type="button" class="btn cal-nav-btn" id="calNext" aria-label="次月">›</button></div></div>';
+    // 指追従スライド用に前月・当月・翌月を横一列に並べ、当月を中央に置く。
+    const prev = new Date(state.calYear, state.calMonth - 2, 1);
+    const next = new Date(state.calYear, state.calMonth, 1);
+    html += '<div class="cal-viewport"><div class="cal-track" id="calTrack">' +
+      '<div class="cal-panel" aria-hidden="true">' +
+        calendarGridHtml(prev.getFullYear(), prev.getMonth() + 1, false) + "</div>" +
+      '<div class="cal-panel cal-panel-current">' +
+        calendarGridHtml(state.calYear, state.calMonth, true) + "</div>" +
+      '<div class="cal-panel" aria-hidden="true">' +
+        calendarGridHtml(next.getFullYear(), next.getMonth() + 1, false) + "</div>" +
+      "</div></div>";
     html += '<p class="cal-legend"><span class="cal-chip deadline legend-chip">車検</span> 期限（色は種類）　' +
       '<span class="cal-chip reservation legend-chip">◆10:00</span> 対応予定（予約）</p></section>';
 
@@ -1055,8 +1100,12 @@ if (typeof document !== "undefined") {
     }
 
     appEl.innerHTML = html;
-    document.getElementById("calPrev").addEventListener("click", () => moveMonth(-1));
-    document.getElementById("calNext").addEventListener("click", () => moveMonth(1));
+    document.getElementById("calPrev").addEventListener("click", () => {
+      if (!calAnimating && Date.now() - lastSwipeAt >= 350) moveMonth(-1);
+    });
+    document.getElementById("calNext").addEventListener("click", () => {
+      if (!calAnimating && Date.now() - lastSwipeAt >= 350) moveMonth(1);
+    });
     bindCalendarSwipe();
     appEl.querySelectorAll("[data-date]").forEach((el) => {
       el.addEventListener("click", () => {
@@ -1071,28 +1120,114 @@ if (typeof document !== "undefined") {
     }
   }
   let lastSwipeAt = 0;
+  let calAnimating = false;
   // カレンダーを左右にスワイプして月を変える（ボタンも残す）。
-  // 縦スクロールと干渉しないよう、横移動が大きく縦より十分大きいときだけ反応する。
+  // 前月・当月・翌月の3面トラックを指の横移動に追従させ、閾値を超えて
+  // 離したらスライドしながら切り替え、未満なら元の位置へ滑らかに戻す。
+  // 縦スクロールと干渉しないよう、横優位と判定できたときだけ追従を始める。
+  // prefers-reduced-motion では追従・アニメーションを止め、即時切替にする。
   function bindCalendarSwipe() {
     const card = appEl.querySelector(".cal-card");
-    if (!card) return;
+    const track = document.getElementById("calTrack");
+    if (!card || !track) return;
+    const reduced = window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let startX = null;
     let startY = null;
+    let axis = "";
+    let dragging = false;
+    let rafId = 0;
+    let pendingDx = 0;
+
+    function setOffset(dx) {
+      // 当月は中央（-100%）が基準。transform のみで動かし再描画を避ける。
+      track.style.transform =
+        "translate3d(calc(-100% + " + dx + "px), 0, 0)";
+    }
+    function scheduleOffset(dx) {
+      pendingDx = dx;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        setOffset(pendingDx);
+      });
+    }
+    function settle(delta, width) {
+      if (reduced) {
+        if (delta) moveMonth(delta);
+        return;
+      }
+      calAnimating = true;
+      track.classList.add("cal-track-settling");
+      void track.offsetWidth; // transition を確実に効かせるため一度描画を確定させる
+      // 次月は左へ1面分、前月は右へ1面分、戻す場合は中央へ。
+      setOffset(delta ? -delta * width : 0);
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        track.removeEventListener("transitionend", finish);
+        calAnimating = false;
+        if (delta) {
+          moveMonth(delta); // 再描画で新しい3面の中央に戻る
+        } else {
+          track.classList.remove("cal-track-settling");
+          setOffset(0);
+        }
+      };
+      track.addEventListener("transitionend", finish);
+      setTimeout(finish, 320); // transitionend が来ない場合の保険
+    }
+    function reset() {
+      startX = null;
+      startY = null;
+      axis = "";
+      dragging = false;
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+
     card.addEventListener("touchstart", (e) => {
+      if (calAnimating || e.touches.length !== 1) return;
       const t = e.changedTouches[0];
       startX = t.clientX;
       startY = t.clientY;
+      axis = "";
+      dragging = false;
     }, { passive: true });
-    card.addEventListener("touchend", (e) => {
+    card.addEventListener("touchmove", (e) => {
+      if (startX === null || calAnimating) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+      if (!axis) {
+        axis = swipeAxis(dx, dy);
+        if (axis === "y") { reset(); return; } // 縦スクロールに任せる
+        if (axis === "x") dragging = true;
+      }
+      if (!dragging) return;
+      if (e.cancelable) e.preventDefault(); // 横スワイプ中は画面を縦に動かさない
+      if (!reduced) {
+        scheduleOffset(swipeDragOffset(dx, track.clientWidth));
+      }
+    }, { passive: false });
+    function onTouchEnd(e) {
       if (startX === null) return;
       const t = e.changedTouches[0];
-      const delta = swipeMonthDelta(t.clientX - startX, t.clientY - startY);
-      startX = null;
-      startY = null;
-      if (delta) {
-        lastSwipeAt = Date.now();
-        moveMonth(delta);
-      }
+      const dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+      const wasDragging = dragging;
+      reset();
+      if (!wasDragging) return;
+      if (Math.abs(dx) > 10) lastSwipeAt = Date.now(); // 直後の誤タップ防止
+      const width = track.clientWidth;
+      settle(swipeSettleDelta(dx, dy, width), width);
+    }
+    card.addEventListener("touchend", onTouchEnd, { passive: true });
+    card.addEventListener("touchcancel", () => {
+      const wasDragging = dragging;
+      reset();
+      if (wasDragging) settle(0, track.clientWidth);
     }, { passive: true });
   }
   function moveMonth(delta) {
@@ -1102,6 +1237,7 @@ if (typeof document !== "undefined") {
     renderCalendar();
     updateTabBar();
   }
+
 
   /* ---------- 車両一覧・詳細 ---------- */
   function renderVehicles() {

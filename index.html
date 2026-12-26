@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>車両管理</title>
 <meta name="theme-color" content="#0a6fc0">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<!-- default = ステータスバーは不透明で、内容がその下へ潜り込まない（ぼかし防止）。
+     black-translucent にすると半透明バー越しに内容がぼけて見えるため使わない。 -->
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="車両管理">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png">
 <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
@@ -14,7 +20,10 @@
 <script src="./config.js"></script>
 </head>
 <body>
-<!-- 上部ヘッダーは表示領域を広くするため廃止。役割・表示台数は設定画面に出します。 -->
+<!-- 上部ヘッダーは表示領域を広くするため廃止。役割・表示台数は設定画面に出します。
+     代わりに最上部へ区切り線程度の薄い不透明帯を固定し、スクロールした内容が
+     iOSの半透明な上部領域の下でぼけて見えないようにします。 -->
+<div class="top-strip" aria-hidden="true"></div>
 <main id="app" class="app-main" aria-live="polite">
   <section class="card login-card">
     <h1>車両管理</h1>
