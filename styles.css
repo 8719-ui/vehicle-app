@@ -334,9 +334,22 @@ html[data-fontsize="xlarge"] .cal-legend { margin-left: auto; }
   display: flex; align-items: flex-end; justify-content: center; padding: 0.8em;
 }
 .dialog {
+  position: relative;
   background: #fff; border-radius: 16px; width: 100%; max-width: 640px;
   max-height: 90vh; overflow-y: auto; padding: 1.1em;
 }
+/* 右上の余白に置く閉じるボタン（下の閉じるボタンと併用、押しやすい大きさ） */
+.dialog-close {
+  position: absolute; top: 0.55em; right: 0.55em; z-index: 2;
+  width: 48px; height: 48px; min-width: 48px; min-height: 48px;
+  border: 1.5px solid var(--border); border-radius: 50%;
+  background: #fff; color: var(--muted);
+  font-size: 1.45em; font-weight: 700; line-height: 1;
+  display: flex; align-items: center; justify-content: center;
+}
+.dialog-close:disabled { opacity: 0.55; cursor: default; }
+/* 見出しが右上の×ボタンと重ならないようにする */
+.dialog > h2 { padding-right: 2.4em; }
 @media (min-width: 640px) { .dialog-backdrop { align-items: center; } }
 .notice { border-radius: 10px; padding: 0.8em 1em; margin: 0.8em 0; font-weight: 700; }
 .notice.error { background: var(--danger-bg); color: var(--danger); border: 1.5px solid var(--danger); }
@@ -346,6 +359,13 @@ html[data-fontsize="xlarge"] .cal-legend { margin-left: auto; }
 .detail-table th { width: 9em; color: var(--muted); }
 html[data-fontsize="large"] .detail-table th,
 html[data-fontsize="xlarge"] .detail-table th { width: 7em; }
+/* 基本情報の項目名ラベル（満了日／保険会社／証券番号など） */
+.basic-field { display: block; overflow-wrap: anywhere; }
+.basic-field + .basic-field { margin-top: 0.25em; }
+.basic-field-label {
+  display: inline-block; min-width: 6.5em; margin-right: 0.6em;
+  color: var(--muted); font-weight: 700;
+}
 .empty { color: var(--muted); padding: 1em 0.2em; }
 .settings-section { margin-bottom: 1.2em; }
 .toggle-row { display: flex; justify-content: space-between; align-items: center; gap: 1em; }

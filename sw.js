@@ -1,7 +1,7 @@
 // Service Worker: アプリ本体（画面のプログラム）だけをキャッシュします。
 // 車両データは端末に保存しません。APIへのPOSTはキャッシュしません。
 // ホーム画面用アイコンもキャッシュ対象に含めます。
-const CACHE_NAME = "vehicle-app-shell-v17";
+const CACHE_NAME = "vehicle-app-shell-v18";
 const ASSETS = [
   "./",
   "./index.html",

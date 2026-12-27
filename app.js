@@ -67,15 +67,28 @@ function formatDateShort(value) {
   return (d.getMonth() + 1) + "月" + d.getDate() + "日";
 }
 
-// ナンバープレートの下4桁（例: "品川 400 あ 12-34" -> "12-34"）
+// ナンバープレートの末尾番号（例: "品川 400 あ 12-34" -> "12-34"）。
+// 分類番号の後のひらがな以降が一連指定番号なので、"308す265" のように
+// 3桁以下の場合は分類番号の数字を混ぜず、ひらがなの後の "265" を出す。
+// ひらがなが無い形式は従来どおり末尾4桁を出す。
 function plateLast4(plate) {
-  const digits = String(plate || "").replace(/[^0-9]/g, "");
+  const text = String(plate || "")
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+  const kanaMatches = Array.from(text.matchAll(/[ぁ-ん]/g));
+  if (kanaMatches.length) {
+    const afterKana = text.slice(kanaMatches[kanaMatches.length - 1].index + 1);
+    const serial = afterKana.replace(/[^0-9]/g, "");
+    if (serial) {
+      return serial.length === 4 ? serial.slice(0, 2) + "-" + serial.slice(2) : serial;
+    }
+  }
+  const digits = text.replace(/[^0-9]/g, "");
   if (digits.length < 4) return String(plate || "");
   const last = digits.slice(-4);
   return last.slice(0, 2) + "-" + last.slice(2);
 }
 
-// 車種 + 下4桁の表示名（同じ車種が複数台あっても区別できる）
+// 車種 + ナンバー末尾番号の表示名（同じ車種が複数台あっても区別できる）
 function vehicleLabel(vehicle) {
   if (!vehicle) return "";
   return (vehicle.model || "車両") + " " + plateLast4(vehicle.plate);
@@ -85,7 +98,7 @@ function normalizeSearchText(s) {
   return String(s || "").toLowerCase().replace(/[\s\-ー]/g, "");
 }
 
-// 所属先・置場・検索語で車両を絞り込む（検索は下4桁の数字だけでも当たる）
+// 所属先・置場・検索語で車両を絞り込む（検索は末尾番号の数字だけでも当たる）
 function filterVehicles(vehicles, filters) {
   const f = filters || {};
   const q = normalizeSearchText(f.query);
@@ -272,7 +285,7 @@ const TYPE_VISUALS = {
   "自賠責": { key: "compulsory", color: "#0f766e", bg: "#e2f2ef",
     paths: '<path d="M12 3 5 5v6c0 4.6 3 8.1 7 10 4-1.9 7-5.4 7-10V5Z"/><path d="m9 12 2 2 4-4"/>' },
   "任意保険": { key: "insurance", color: "#6d4fa1", bg: "#efe9f8",
-    paths: '<path d="M12 3a8 8 0 0 1 8 8H4a8 8 0 0 1 8-8Z"/><path d="M12 11v6a3 3 0 0 0 6 0"/>' },
+    paths: '<path d="M12 3 5 5v6c0 4.6 3 8.1 7 10 4-1.9 7-5.4 7-10V5Z"/><path d="M12 16.2s-3.4-2.1-3.4-4.4c0-1.2.9-2.1 2-2.1.6 0 1.1.3 1.4.8.3-.5.8-.8 1.4-.8 1.1 0 2 .9 2 2.1 0 2.3-3.4 4.4-3.4 4.4Z"/>' },
   "法定点検": { key: "check", color: "#9a5b13", bg: "#fbf0dd",
     paths: '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.2 2.2M16.2 16.2l2.2 2.2M18.4 5.6l-2.2 2.2M7.8 16.2l-2.2 2.2"/>' },
   "オイル交換": { key: "oil", color: "#8a5a00", bg: "#fff1cf",
@@ -311,7 +324,7 @@ function typeLabelHtml(type) {
 
 
 // 予定追加フォームの車両選択肢。限定車両は権限がある人だけに出し、
-// 同じ車種でも車種＋ナンバー下4桁（＋所属先／置場）で区別できる形にする。
+// 同じ車種でも車種＋ナンバー末尾番号（＋所属先／置場）で区別できる形にする。
 function scheduleVehicleOptions(vehicles, user) {
   const canLimited = !!(user && user.limited);
   return (vehicles || [])
@@ -519,6 +532,47 @@ function validateBasicInfoDraft(draft, types) {
 }
 
 
+// 基本情報の項目名。任意保険・自賠責は保険会社／証券番号、それ以外は
+// 会社名・メモ／番号として表示する（上側の車両情報の項目名表示とそろえる）。
+function basicInfoFieldLabels(type) {
+  const t = String(type || "").trim();
+  if (t === "任意保険" || t === "自賠責") {
+    return { due: "満了日", note: "保険会社", refNo: "証券番号" };
+  }
+  if (t === "車検") return { due: "満了日", note: "会社名・メモ", refNo: "番号" };
+  if (isRecordOnlyType(t)) return { due: "交換日", note: "会社名・メモ", refNo: "番号" };
+  return { due: "期限日", note: "会社名・メモ", refNo: "番号" };
+}
+
+// 基本情報の表示（入力がある種類だけ）。残日数は期限一覧側に出るため、
+// ここでは日付と、会社名・番号の項目名ラベル付き表示だけにする。
+function basicInfoHtml(vehicle, types) {
+  const info = (vehicle && vehicle.basicInfo) || {};
+  const shownTypes = basicTypesFor(types).filter((t) => info[t]);
+  Object.keys(info).forEach((t) => { if (shownTypes.indexOf(t) === -1) shownTypes.push(t); });
+  if (!shownTypes.length) {
+    return '<p class="empty">基本情報はまだ入っていません。車検・保険などの期限日を入れると、' +
+      "カレンダーと期限一覧に自動で出て、通知も届きます。</p>";
+  }
+  const fieldLine = (label, value) =>
+    '<span class="basic-field"><span class="basic-field-label">' + escapeHtml(label) +
+    "</span>" + escapeHtml(value) + "</span>";
+  return '<table class="detail-table">' + shownTypes.map((type) => {
+    const entry = info[type] || {};
+    const labels = basicInfoFieldLabels(type);
+    let lines = fieldLine(labels.due, entry.dueDate ? formatDateJa(entry.dueDate) : "未入力");
+    if (entry.note) lines += fieldLine(labels.note, entry.note);
+    if (entry.refNo) lines += fieldLine(labels.refNo, entry.refNo);
+    return "<tr><th>" + typeLabelHtml(type) + "</th><td>" + lines + "</td></tr>";
+  }).join("") + "</table>";
+}
+
+// ダイアログ右上の閉じるボタン（下の閉じるボタンと併用する）
+function dialogCloseButtonHtml() {
+  return '<button type="button" class="dialog-close" id="dialogClose" ' +
+    'aria-label="閉じる" title="閉じる">×</button>';
+}
+
 // カレンダーの左右スワイプ判定。横移動が閾値以上で、縦移動より十分大きい
 // ときだけ月変更とみなす（縦スクロールと干渉しない）。
 // 戻り値: 左スワイプ（次月）=1、右スワイプ（前月）=-1、それ以外=0
@@ -595,6 +649,7 @@ if (typeof module !== "undefined" && module.exports) {
     DEFAULT_TYPES, RETIRED_TYPES, RECORD_ONLY_TYPES, DEFAULT_INTERVAL_MONTHS,
     isRetiredType, isRecordOnlyType, defaultIntervalMonths, scheduleTypesFor,
     BASIC_TYPES, basicTypesFor, basicFormTypes, basicInfoDraft, validateBasicInfoDraft,
+    basicInfoFieldLabels, basicInfoHtml, dialogCloseButtonHtml,
     NOTIFY_TIMINGS, normalizeNotificationTimings, swipeMonthDelta, swipeAxis,
     swipeDragOffset, swipeSettleDelta, importFieldDefinitions,
     idTokenExpiryMs, isIdTokenUsable, isSessionTokenUsable
@@ -929,9 +984,13 @@ if (typeof document !== "undefined") {
 
   function openDialog(html) {
     dialogRoot.innerHTML =
-      '<div class="dialog-backdrop"><div class="dialog" role="dialog" aria-modal="true">' + html + "</div></div>";
+      '<div class="dialog-backdrop"><div class="dialog" role="dialog" aria-modal="true">' +
+      dialogCloseButtonHtml() + html + "</div></div>";
     const backdrop = dialogRoot.querySelector(".dialog-backdrop");
     backdrop.addEventListener("click", (e) => { if (e.target === backdrop && !state.busy) closeDialog(); });
+    dialogRoot.querySelector("#dialogClose").addEventListener("click", () => {
+      if (!state.busy) closeDialog();
+    });
     return dialogRoot.querySelector(".dialog");
   }
   function closeDialog() { dialogRoot.innerHTML = ""; }
@@ -1243,7 +1302,7 @@ if (typeof document !== "undefined") {
     const list = filterVehicles(state.vehicles, f);
     let html = "<h2>車両一覧（" + list.length + "台）</h2>";
     html += '<div class="filter-row">' +
-      '<input type="search" id="filterQuery" placeholder="車種・ナンバー下4桁で検索" value="' + escapeHtml(f.query) + '">' +
+      '<input type="search" id="filterQuery" placeholder="車種・ナンバー末尾番号で検索" value="' + escapeHtml(f.query) + '">' +
       '<select id="filterAffiliation"><option value="">所属先：すべて</option>' +
       affiliations.map((a) => '<option' + (a === f.affiliation ? " selected" : "") + ">" + escapeHtml(a) + "</option>").join("") + "</select>" +
       '<select id="filterPlace"><option value="">置場：すべて</option>' +
@@ -1294,7 +1353,7 @@ if (typeof document !== "undefined") {
       row("ナンバープレート", v.plate) + row("所属先", v.affiliation) + row("置場", v.place) +
       row("担当者", v.assignee || "—") + row("使用状況", v.status || "—") +
       row("公開範囲", v.visibility === "limited" ? "限定（許可された人のみ）" : "全員") + "</table>";
-    html += "<h3>基本情報（期限・保険など）</h3>" + basicInfoHtml(v);
+    html += "<h3>基本情報（期限・保険など）</h3>" + basicInfoHtml(v, state.types);
     if (isEditor()) {
       html += '<button type="button" class="btn block" id="editBasicInfo">基本情報を編集する</button>';
     }
@@ -1369,31 +1428,6 @@ if (typeof document !== "undefined") {
     return "<tr><th>" + escapeHtml(label) + "</th><td>" + escapeHtml(value || "") + "</td></tr>";
   }
 
-  // 基本情報の表示（入力がある種類だけ。期限はカレンダー・一覧・通知にも自動反映される）
-  function basicInfoHtml(v) {
-    const info = v.basicInfo || {};
-    const types = basicTypesFor(state.types).filter((t) => info[t]);
-    Object.keys(info).forEach((t) => { if (types.indexOf(t) === -1) types.push(t); });
-    if (!types.length) {
-      return '<p class="empty">基本情報はまだ入っていません。車検・保険などの期限日を入れると、' +
-        "カレンダーと期限一覧に自動で出て、通知も届きます。</p>";
-    }
-    return '<table class="detail-table">' + types.map((type) => {
-      const entry = info[type] || {};
-      // タイヤ交換は交換日の記録のみ。期限切れ表示にはしない
-      const due = isRecordOnlyType(type)
-        ? (entry.dueDate ? "交換日 " + escapeHtml(formatDateJa(entry.dueDate)) : "交換日未入力")
-        : entry.dueDate
-          ? escapeHtml(formatDateJa(entry.dueDate)) +
-            '（<span class="remaining ' + urgencyClass(entry.dueDate) + '">' +
-            escapeHtml(remainingLabel(entry.dueDate)) + "</span>）"
-          : "期限日未入力";
-      const extra = [entry.note, entry.refNo].filter(Boolean).map(escapeHtml).join("　");
-      return "<tr><th>" + typeLabelHtml(type) + "</th><td>" + due +
-        (extra ? '<span class="item-sub">' + extra + "</span>" : "") + "</td></tr>";
-    }).join("") + "</table>";
-  }
-
   /* ---------- 車両情報の編集（その他の操作内から） ---------- */
   function openVehicleEditForm(v) {
     if (!isEditor()) return;
@@ -1452,9 +1486,9 @@ if (typeof document !== "undefined") {
         intervalNote +
         field(dateLabel, '<input type="date" id="basicDue' + i + '" value="' +
           escapeHtml(entry.dueDate) + '">') +
-        field("会社名・業者・メモ（任意）", '<input type="text" id="basicNote' + i + '" value="' +
+        field(basicInfoFieldLabels(type).note + "（任意）", '<input type="text" id="basicNote' + i + '" value="' +
           escapeHtml(entry.note) + '" placeholder="例: ○○保険">') +
-        field("証券番号・番号等（任意）", '<input type="text" id="basicRef' + i + '" value="' +
+        field(basicInfoFieldLabels(type).refNo + "（任意）", '<input type="text" id="basicRef' + i + '" value="' +
           escapeHtml(entry.refNo) + '">') +
         "</fieldset>";
     }).join("");
@@ -1509,7 +1543,11 @@ if (typeof document !== "undefined") {
       html += '<button type="button" class="btn primary block" id="completeBtn">完了登録</button>' +
         '<button type="button" class="btn block" id="reservationBtn">' +
         (sc.reservationDate ? "予約を変更・取消する" : "予約を登録する") + "</button>" +
-        '<button type="button" class="btn danger block" id="deleteScheduleBtn">この予定（期限）を削除する</button>';
+        // 誤押しが怖い削除は、車両詳細と同じく折りたたみ内に小さく収める
+        '<details class="more-actions"><summary>その他の操作</summary>' +
+        '<div class="more-actions-body">' +
+        '<button type="button" class="btn small danger" id="deleteScheduleBtn">この予定（期限）を削除する</button>' +
+        "</div></details>";
     }
     html += '<div class="btn-row"><button type="button" class="btn" id="closeSchedule">閉じる</button></div>';
     const dlg = openDialog(html);
@@ -1619,7 +1657,7 @@ if (typeof document !== "undefined") {
     ).join("");
     const typeOptions = types.map((t) => "<option>" + escapeHtml(t) + "</option>").join("");
     const dlg = openDialog("<h2>予定を追加する</h2>" +
-      field("車両（車種＋ナンバー下4桁）", '<select id="newScheduleVehicle">' + vehicleOptions + "</select>") +
+      field("車両（車種＋ナンバー末尾番号）", '<select id="newScheduleVehicle">' + vehicleOptions + "</select>") +
       '<label class="field"><span>種類</span><span class="type-select-row">' +
       '<select id="newScheduleType">' + typeOptions + '</select><span id="newScheduleTypePreview">' +
       typeLabelHtml(types[0]) + "</span></span></label>" +
