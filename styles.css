@@ -53,7 +53,7 @@ button { cursor: pointer; }
 .top-strip {
   position: fixed; top: 0; left: 0; right: 0; z-index: 35;
   height: var(--top-strip-h);
-  background: #0a6fc0;
+  background: #0a7fe0;
   border-bottom: 1px solid #075a99;
 }
 
@@ -191,27 +191,24 @@ textarea { min-height: 4.5em; }
 
 /* カレンダー
    参考画像に寄せ、枠線はほぼ無くし、日付は左上に小さく、予定は種類色の
-   淡い背景チップで4文字程度読める形にする。選択日は黒背景。
-   全枠同高で、スマホで月全体が見渡せる高さに収める。 */
+   淡い背景チップで4文字程度読める形にする。選択日は黒背景、今日は
+   黄色い背景＋枠で示す。月の切替はスワイプだけにし、上部の右側には
+   凡例を1行で置く。全枠同高で高さを詰め、その日の内容がカレンダーと
+   一緒にスマホ画面へ収まるようにする。 */
 .cal-card {
   background: #fff;
-  margin: 0 -0.65em 0.9em;
-  padding: 0.55em 0.3em 0.45em;
+  margin: 0 -0.65em 0.45em;
+  padding: 0.4em 0.3em 0.3em;
 }
 html[data-fontsize="large"] .cal-card,
-html[data-fontsize="xlarge"] .cal-card { margin: 0 -0.8em 1em; }
+html[data-fontsize="xlarge"] .cal-card { margin: 0 -0.8em 0.6em; }
 .cal-head {
   display: flex; align-items: center; justify-content: space-between;
-  gap: 0.6em; margin: 0 0.25em 0.35em;
+  gap: 0.5em; margin: 0 0.25em 0.2em;
 }
-.cal-title { display: flex; align-items: baseline; gap: 0.45em; }
-.cal-month { font-weight: 800; font-size: 1.9em; line-height: 1.1; }
-.cal-year { color: var(--muted); font-weight: 700; font-size: 0.95em; }
-.cal-nav { display: flex; gap: 0.45em; }
-.cal-nav-btn {
-  min-height: 44px; min-width: 52px; padding: 0.2em 0.7em;
-  font-size: 1.35em; line-height: 1; border-radius: 999px;
-}
+.cal-title { display: flex; align-items: baseline; gap: 0.35em; flex: 0 0 auto; }
+.cal-month { font-weight: 800; font-size: 1.55em; line-height: 1.1; }
+.cal-year { color: var(--muted); font-weight: 700; font-size: 0.85em; }
 .cal-card { touch-action: pan-y; }
 /* スワイプ指追従: 前月・当月・翌月の3面を横一列にし、当月（中央）を
    transform だけで動かす。再描画を伴わないのでスマホでも軽い。 */
@@ -229,47 +226,57 @@ html[data-fontsize="xlarge"] .cal-card { margin: 0 -0.8em 1em; }
 }
 .cal-grid {
   display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 2px;
+  gap: 1px;
 }
 .cal-dow {
   text-align: left; font-weight: 700; color: var(--muted);
-  padding: 0.1em 0 0.15em 0.3em; font-size: 11px; line-height: 1.3;
+  padding: 0 0 0.1em 0.3em; font-size: 11px; line-height: 1.25;
 }
 .cal-dow.sun { color: #b3261e; }
 .cal-dow.sat { color: #2456a6; }
 .cal-cell {
-  height: 4.6em; min-width: 0; overflow: hidden;
+  height: 4.05em; min-width: 0; overflow: hidden;
   border: 0; border-radius: 7px; background: #fff;
   box-shadow: inset 0 -1px 0 #e6ebf1;
-  padding: 2px 2px 3px; text-align: left; vertical-align: top; width: 100%;
+  padding: 2px 2px; text-align: left; vertical-align: top; width: 100%;
   font: inherit; color: inherit;
 }
 .cal-cell.sun { background: #fff5f3; }
 .cal-cell.sat { background: #f2f7ff; }
 .cal-cell.outside { opacity: 0.42; }
+/* 今日は黄色い背景＋山吹色の枠で一目で分かる形にする（土日背景より優先） */
+.cal-cell.today {
+  background: #ffefb3; opacity: 1;
+  box-shadow: inset 0 0 0 2px #e6a700;
+}
 .cal-cell.selected {
   background: #17222c; box-shadow: none; opacity: 1;
 }
+/* 今日かつ選択日は黒背景のまま、黄色い枠で今日であることも示す */
+.cal-cell.selected.today {
+  background: #17222c;
+  box-shadow: inset 0 0 0 2.5px #ffc61a;
+}
 .cal-day {
   display: block; text-align: left;
-  font-size: 11px; font-weight: 800; line-height: 1.25;
+  font-size: 11px; font-weight: 800; line-height: 1.15;
   padding-left: 2px;
 }
 /* 今日の下線分の高さを全マスで確保し、日付行の高さをそろえる */
 .cal-day::after {
-  content: ""; display: block; width: 14px; height: 3px;
-  border-radius: 999px; background: transparent; margin-top: 1px;
+  content: ""; display: block; width: 14px; height: 2px;
+  border-radius: 999px; background: transparent;
 }
 .cal-cell.sun .cal-day { color: #b3261e; }
 .cal-cell.sat .cal-day { color: #2456a6; }
-.cal-cell.today .cal-day { color: var(--accent); }
-.cal-cell.today .cal-day::after { background: var(--accent); }
+.cal-cell.today .cal-day { color: #7a5200; }
+.cal-cell.today .cal-day::after { background: #e6a700; }
 .cal-cell.selected .cal-day { color: #fff; }
-.cal-cell.selected.today .cal-day::after { background: #fff; }
+.cal-cell.selected.today .cal-day::after { background: #ffc61a; }
 .cal-chip {
-  display: block; margin-top: 2px;
-  font-size: 10px; font-weight: 700; line-height: 1.3;
-  padding: 1px 2px 1px 4px; letter-spacing: -0.3px; border-radius: 3px;
+  display: block; margin-top: 1px;
+  font-size: 10px; font-weight: 700; line-height: 1.25;
+  padding: 0 2px 0 4px; letter-spacing: -0.3px; border-radius: 3px;
   white-space: nowrap; overflow: hidden; text-overflow: clip;
   color: #243447;
   background: var(--type-bg, #edf1f5);
@@ -289,12 +296,24 @@ html[data-fontsize="large"] .cal-chip { font-size: 11px; }
 html[data-fontsize="xlarge"] .cal-chip { font-size: 12px; }
 html[data-fontsize="large"] .cal-day,
 html[data-fontsize="xlarge"] .cal-day { font-size: 12px; }
+/* 凡例は上部（月の右側）に1行で圧縮して置く */
 .cal-legend {
-  margin: 0.5em 0.3em 0; color: var(--muted); font-size: 0.85em;
-  display: flex; align-items: center; gap: 0.35em; flex-wrap: wrap;
+  margin: 0; color: var(--muted); font-size: 10.5px; line-height: 1.3;
+  display: flex; align-items: center; justify-content: flex-end;
+  gap: 0.25em; flex-wrap: nowrap; white-space: nowrap; min-width: 0;
 }
+/* 大・特大では月表示が大きくなるため、凡例は右寄せのまま次の行へ回す */
+html[data-fontsize="large"] .cal-head,
+html[data-fontsize="xlarge"] .cal-head { flex-wrap: wrap; }
+html[data-fontsize="large"] .cal-legend,
+html[data-fontsize="xlarge"] .cal-legend { margin-left: auto; }
 .cal-legend .legend-chip {
   display: inline-block; margin-top: 0; vertical-align: middle;
+  padding: 0 3px 0 5px;
+}
+.legend-today {
+  display: inline-block; width: 13px; height: 13px; border-radius: 3px;
+  background: #ffefb3; box-shadow: inset 0 0 0 2px #e6a700; flex: 0 0 auto;
 }
 
 /* 下部タブ */
@@ -383,11 +402,10 @@ html[data-fontsize="xlarge"] .detail-table th { width: 7em; }
   min-height: 52px; padding: 0.65em 1.25em; border-radius: 999px;
   box-shadow: 0 4px 14px rgba(14, 47, 79, 0.35);
 }
-.day-heading {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 0.6em; flex-wrap: wrap; margin: 0.2em 0 0.4em;
-}
-.day-heading h2 { margin: 0; }
+/* カレンダー下のその日表示。日付見出しは出さず、見出しの余白も詰めて
+   内容がカレンダーと一緒に見えるようにする */
+.day-section { margin: 0.3em 0 0.3em; font-size: 1em; }
+.day-empty { padding: 0.35em 0.2em; }
 .add-schedule-day { min-height: 48px; }
 .type-select-row { display: flex; align-items: center; gap: 0.6em; }
 .type-select-row select { flex: 1 1 auto; min-width: 0; }
@@ -404,4 +422,4 @@ html[data-fontsize="xlarge"] .detail-table th { width: 7em; }
 /* 一括取込プレビュー・結果のエラー行 */
 .import-error { color: var(--danger); font-weight: 700; }
 /* カレンダー下の予定追加は、その日の予定より後に置く */
-.add-schedule-day { margin-top: 0.9em; }
+.add-schedule-day { margin-top: 0.6em; }

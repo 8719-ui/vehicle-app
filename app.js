@@ -1011,7 +1011,8 @@ if (typeof document !== "undefined") {
 
   /* ---------- カレンダー ---------- */
   // 枠線をほぼ無くし、日付は左上に小さく、予定は種類色の淡い背景チップで
-  // 4文字程度読める形にする。選択日は黒背景。チップは最大3段＋「他○件」。
+  // 4文字程度読める形にする。選択日は黒背景、今日は黄色い背景＋枠で示す。
+  // チップは最大3段＋「他○件」。
   // 1か月分のグリッドHTML。スワイプ追従用に前月・当月・翌月の3面を並べる。
   // interactive=false の面（前月・翌月）は見せるだけで、タップ・フォーカス不可。
   function calendarGridHtml(year, month, interactive) {
@@ -1037,6 +1038,7 @@ if (typeof document !== "undefined") {
       }
       const dow = parseDateOnly(cell.date).getDay();
       const aria = formatDateJa(cell.date) +
+        (cell.date === todayStr ? "、今日" : "") +
         (items.deadlines.length ? "、期限" + items.deadlines.length + "件" : "") +
         (items.reservations.length ? "、対応予定" + items.reservations.length + "件" : "");
       html += '<button type="button" class="cal-cell' + (cell.inMonth ? "" : " outside") +
@@ -1051,12 +1053,14 @@ if (typeof document !== "undefined") {
     return html + "</div>";
   }
   function renderCalendar() {
+    // 月の切替はスワイプだけにし、上部の右側には凡例を1行で置く。
+    // その日の内容がカレンダーと一緒に見えるよう、縦の余白は詰める。
     let html = '<section class="cal-card"><div class="cal-head">' +
       '<div class="cal-title"><span class="cal-month">' + state.calMonth + '月</span>' +
       '<span class="cal-year">' + state.calYear + "年</span></div>" +
-      '<div class="cal-nav">' +
-      '<button type="button" class="btn cal-nav-btn" id="calPrev" aria-label="前月">‹</button>' +
-      '<button type="button" class="btn cal-nav-btn" id="calNext" aria-label="次月">›</button></div></div>';
+      '<p class="cal-legend"><span class="cal-chip deadline legend-chip">車検</span>期限（色は種類）' +
+      '<span class="cal-chip reservation legend-chip">◆10:00</span>予約' +
+      '<span class="legend-today" aria-hidden="true"></span>今日</p></div>';
     // 指追従スライド用に前月・当月・翌月を横一列に並べ、当月を中央に置く。
     const prev = new Date(state.calYear, state.calMonth - 2, 1);
     const next = new Date(state.calYear, state.calMonth, 1);
@@ -1067,16 +1071,14 @@ if (typeof document !== "undefined") {
         calendarGridHtml(state.calYear, state.calMonth, true) + "</div>" +
       '<div class="cal-panel" aria-hidden="true">' +
         calendarGridHtml(next.getFullYear(), next.getMonth() + 1, false) + "</div>" +
-      "</div></div>";
-    html += '<p class="cal-legend"><span class="cal-chip deadline legend-chip">車検</span> 期限（色は種類）　' +
-      '<span class="cal-chip reservation legend-chip">◆10:00</span> 対応予定（予約）</p></section>';
+      "</div></div></section>";
 
     const day = calendarDayItems(state.schedules, state.selectedDate);
     // その日の表示は、予約済みの対応予定 → この日期限 → 予定追加ボタンの順。
+    // 選択日の日付見出しは出さず（黒背景のマスで分かる）、内容をすぐ下に見せる。
     // 無いものの見出しや「ありません」は出さず、両方無ければ一文だけにする。
-    html += '<div class="day-heading"><h2>' + escapeHtml(formatDateJa(state.selectedDate)) + "</h2></div>";
     if (day.reservations.length) {
-      html += "<h3>◆ 対応予定（予約）</h3>";
+      html += '<h3 class="day-section">◆ 対応予定（予約）</h3>';
       html += '<div class="list">' + day.reservations.map((sc) => {
         const v = vehicleById(sc.vehicleId);
         const visual = typeVisual(sc.type);
@@ -1089,23 +1091,17 @@ if (typeof document !== "undefined") {
       }).join("") + "</div>";
     }
     if (day.deadlines.length) {
-      html += "<h3>● 期限</h3>";
+      html += '<h3 class="day-section">● 期限</h3>';
       html += '<div class="list">' + day.deadlines.map(scheduleCard).join("") + "</div>";
     }
     if (!day.reservations.length && !day.deadlines.length) {
-      html += '<p class="empty">この日の予定はありません。</p>';
+      html += '<p class="empty day-empty">この日の予定はありません。</p>';
     }
     if (isEditor()) {
       html += '<button type="button" class="btn primary block add-schedule-day" id="addScheduleDayBtn">＋ この日に予定追加</button>';
     }
 
     appEl.innerHTML = html;
-    document.getElementById("calPrev").addEventListener("click", () => {
-      if (!calAnimating && Date.now() - lastSwipeAt >= 350) moveMonth(-1);
-    });
-    document.getElementById("calNext").addEventListener("click", () => {
-      if (!calAnimating && Date.now() - lastSwipeAt >= 350) moveMonth(1);
-    });
     bindCalendarSwipe();
     appEl.querySelectorAll("[data-date]").forEach((el) => {
       el.addEventListener("click", () => {
@@ -1121,7 +1117,7 @@ if (typeof document !== "undefined") {
   }
   let lastSwipeAt = 0;
   let calAnimating = false;
-  // カレンダーを左右にスワイプして月を変える（ボタンも残す）。
+  // カレンダーを左右にスワイプして月を変える（前月／次月ボタンは置かない）。
   // 前月・当月・翌月の3面トラックを指の横移動に追従させ、閾値を超えて
   // 離したらスライドしながら切り替え、未満なら元の位置へ滑らかに戻す。
   // 縦スクロールと干渉しないよう、横優位と判定できたときだけ追従を始める。
